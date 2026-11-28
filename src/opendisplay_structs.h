@@ -19,7 +19,7 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.6   (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.7   (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
  *   LAST CHANGED        2026-11-28
  *
@@ -66,9 +66,15 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.6)
+ *   Unreleased (since 2.7)
  *     - Add each payload-layout change here as it lands. On the next version bump,
  *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.7  (2026-11-28)  -- DeviceFlags bit 7 CHANNEL_SOUNDING
+ *     - MINOR, additive: OD_DEVICE_FLAG_CHANNEL_SOUNDING (1u << 7) enables the
+ *       BLE Channel Sounding reflector on nRF54L firmware. Bit 5 is
+ *       NM420_INIT only; a reader must not treat it as channel sounding.
+ *       Bit 6 stays reserved.
  *
  *   2.6  (2026-11-28)  -- Firmware 3.0 values (Firmware_Unified)
  *     - MINOR, all additive: PanelIC 78 EP579YR_792X272 (GDEY0579F52, drawn
@@ -371,8 +377,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       6u
-#define OD_STRUCTS_VERSION_STR         "2.6"
+#define OD_STRUCTS_VERSION_MINOR       7u
+#define OD_STRUCTS_VERSION_STR         "2.7"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -568,13 +574,14 @@ enum ManufacturerId {
 #define OD_COMM_MODE_OEPL              (1u << 1) /* @doc "OEPL (OpenEPaperLink) transfer supported" */
 #define OD_COMM_MODE_WIFI              (1u << 2) /* @doc "WiFi transfer supported" */
 
-/* SystemConfig.device_flags @bits DeviceFlags (bits 5-7 reserved). */
+/* SystemConfig.device_flags @bits DeviceFlags (bit 6 reserved). */
 #define OD_DEVICE_FLAG_PWR_PIN         (1u << 0) /* @doc "device has external power management for the display etc." */
 #define OD_DEVICE_FLAG_XIAO_INIT       (1u << 1) /* @doc "apply Seeed XIAO low-power init" */
 #define OD_DEVICE_FLAG_WS_PP_INIT      (1u << 2) /* @doc "apply Waveshare PhotoPainter low-power init" */
 #define OD_DEVICE_FLAG_PWR_LATCH       (1u << 3) /* @doc "self-holding MOSFET latch on pwr_pin_2; optional long-press shutdown button on pwr_pin_3" */
 #define OD_DEVICE_FLAG_PWR_LATCH_DFF   (1u << 4) /* @doc "74AHC1G79 D-FF latch: pwr_pin_2=D (hold), pwr_pin_3=CP (clock); command 0x0052 releases latch" */
 #define OD_DEVICE_FLAG_NM420_INIT      (1u << 5) /* @doc "apply RockBase NM-EPD-420 low-power init: default peripheral and ADC enable pins LOW; hold them LOW in deep sleep" @since 2.6 */
+#define OD_DEVICE_FLAG_CHANNEL_SOUNDING (1u << 7) /* @doc "BLE Channel Sounding reflector: advertise the RAS service and answer ranging procedures on connect (needs a CS-capable radio; ignored elsewhere)" @since 2.7 */
 
 /** @struct SystemConfig  @packet 0x01  @required
  *  @doc "Host IC identity, communication capabilities, and power-management pins.

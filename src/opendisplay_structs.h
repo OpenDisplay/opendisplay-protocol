@@ -66,9 +66,20 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.7)
+ *   Unreleased (since 2.8)
  *     - Add each payload-layout change here as it lands. On the next version bump,
  *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.8  (2026-11-28)  -- compressed drive sequences (0xAE) and waveforms (0xAF)
+ *     - MINOR, additive: display_mode.seq_len bit 15 (OD_MODE_SEQ_COMPRESSED)
+ *       marks seq[] as a raw DEFLATE stream; the low 15 bits
+ *       (OD_MODE_SEQ_LEN_MASK) are its stored length. A 2.7 reader sees a
+ *       length past the body and treats the mode as absent; it cannot misread
+ *       the steps. Most of a mode is a copy of the panel's init sequence, so a
+ *       Spectra 6 mode drops from ~370 B to ~210 B.
+ *     - Doc only: display_lut.lut_slot bit 7 (OD_LUT_SLOT_COMPRESSED) has marked
+ *       a raw DEFLATE body since firmware 3.0; it is now in the spec, with
+ *       OD_LUT_SLOT_ID_MASK for the slot id.
  *
  *   2.7  (2026-11-28)  -- DeviceFlags bit 7 CHANNEL_SOUNDING
  *     - MINOR, additive: OD_DEVICE_FLAG_CHANNEL_SOUNDING (1u << 7) enables the
@@ -377,8 +388,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       7u
-#define OD_STRUCTS_VERSION_STR         "2.7"
+#define OD_STRUCTS_VERSION_MINOR       8u
+#define OD_STRUCTS_VERSION_STR         "2.8"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -1453,9 +1464,13 @@ struct DisplayModeHead {
     uint8_t  temp_policy;     /**< @enum DriveTempPolicy @doc "device-enforced out-of-window behaviour." */
     uint8_t  lut_slot[8];     /**< @doc "waveform slot per pass (display_lut.lut_slot); 0xFF = no custom waveform for that pass. Entries past `passes` are 0xFF." */
     uint8_t  vsn1[8];         /**< @doc "per-pass waveform byte-3 patch value; 0 = none. Entries past `passes` are 0." */
-    uint16_t seq_len;         /**< @endian le @doc "byte length of the seq[] tail that follows this head." */
+    uint16_t seq_len;         /**< @endian le @doc "bits 14..0 (OD_MODE_SEQ_LEN_MASK): byte length of the seq[] tail that follows this head, as stored. Bit 15 (OD_MODE_SEQ_COMPRESSED): seq[] is a raw DEFLATE stream (RFC 1951, no zlib header, window at most 1024 B) that inflates to the step grammar; the stored length is still the low 15 bits, so a mode's optional tail starts at 37 + (seq_len & OD_MODE_SEQ_LEN_MASK). A device without an inflater, or whose inflated-sequence buffer is too small, treats the mode as absent (CMD_DRIVE_WRITE_START NACKs it as a bad mode)." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct DisplayModeHead) == 37, "DisplayModeHead wire size");
+
+/* display_mode.seq_len @bits DisplayModeSeqLen (since 2.8). */
+#define OD_MODE_SEQ_COMPRESSED      (1u << 15) /* @doc "seq[] is a raw DEFLATE stream (window <= 1024 B); the device inflates it before validating the steps." */
+#define OD_MODE_SEQ_LEN_MASK        0x7FFFu    /* @doc "stored byte length of seq[]." */
 
 /** @struct DisplayLutHead  @packet 0xAF  @repeatable max=8  @since 1.6
  *  @doc "HEAD of a display_lut packet: one waveform slot AT ITS REAL SIZE
@@ -1468,10 +1483,14 @@ OD_STATIC_ASSERT(sizeof(struct DisplayModeHead) == 37, "DisplayModeHead wire siz
  *  register leaves stale data in the tail)." */
 struct DisplayLutHead {
     uint8_t  instance_number; /**< @doc "display instance this slot belongs to." */
-    uint8_t  lut_slot;        /**< @doc "slot id referenced by display_mode.lut_slot[]." */
-    uint16_t crc16;           /**< @endian le @doc "CRC16-CCITT (poly OD_CONFIG_CRC_POLY, init OD_CONFIG_CRC_INIT) over the data[] tail." */
+    uint8_t  lut_slot;        /**< @doc "bits 3..0 (OD_LUT_SLOT_ID_MASK): slot id referenced by display_mode.lut_slot[]. Bit 7 (OD_LUT_SLOT_COMPRESSED): data[] is a raw DEFLATE stream (RFC 1951, window at most 1024 B) of the waveform. Bits 6..4 reserved, must be 0; a slot with any of them set is ignored." */
+    uint16_t crc16;           /**< @endian le @doc "CRC16-CCITT (poly OD_CONFIG_CRC_POLY, init OD_CONFIG_CRC_INIT) over the data[] tail as stored (the compressed bytes when bit 7 is set)." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct DisplayLutHead) == 4, "DisplayLutHead wire size");
+
+/* display_lut.lut_slot @bits DisplayLutSlot (since 2.8; bit 7 in use since firmware 3.0). */
+#define OD_LUT_SLOT_COMPRESSED      (1u << 7) /* @doc "data[] is a raw DEFLATE stream (window <= 1024 B)." */
+#define OD_LUT_SLOT_ID_MASK         0x0Fu     /* @doc "slot id." */
 
 /** @struct DisplayCalibrationHead  @packet 0xB0  @repeatable max=32  @since 1.6
  *  @doc "HEAD of a display_calibration packet: the renderable palette of one

@@ -19,7 +19,7 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.10  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.11  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
  *   LAST CHANGED        2026-11-29
  *
@@ -66,9 +66,19 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.10)
+ *   Unreleased (since 2.11)
  *     - Add each payload-layout change here as it lands. On the next version bump,
  *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.11 (2026-11-29)  -- pins held through deep sleep
+ *     - MINOR, additive: SystemConfig.reserved[0..8] become sleep_hold_pins[8]
+ *       and sleep_hold_high; reserved shrinks to 6 bytes, the struct stays 22.
+ *       Firmware drives each listed pin to its level before deep sleep, keeps
+ *       it there through sleep, and releases it at boot. For enable lines of
+ *       parts the board does not use or must keep off while asleep (SD card,
+ *       microphone, panel rails). 0 or 0xFF = unused entry, so a config from
+ *       a writer that zeroed the reserved bytes holds nothing. A reader on
+ *       2.10 ignores the bytes.
  *
  *   2.10 (2026-11-29)  -- 4-bit calibration codes (16-gray palettes)
  *     - MINOR, additive: DisplayCalibrationHead.cal_flags bit2 =
@@ -416,8 +426,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       10u
-#define OD_STRUCTS_VERSION_STR         "2.10"
+#define OD_STRUCTS_VERSION_MINOR       11u
+#define OD_STRUCTS_VERSION_STR         "2.11"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -630,7 +640,9 @@ struct SystemConfig {
     uint8_t  communication_modes; /**< @bits CommunicationModes @doc "supported transfer modes (bitfield)." */
     uint8_t  device_flags;        /**< @bits DeviceFlags @doc "misc device / power-latch flags (bitfield)." */
     uint8_t  pwr_pin;             /**< @doc "primary power-management pin; 0xFF = not present." @default 0xFF */
-    uint8_t  reserved[15];        /**< @reserved @doc "future use; must be 0." */
+    uint8_t  sleep_hold_pins[8];  /**< @doc "GPIOs driven and held at a fixed level through deep sleep and released at boot (enable lines of unused or switched-off parts); 0 or 0xFF = unused entry." @since 2.11 */
+    uint8_t  sleep_hold_high;     /**< @doc "bit i set: sleep_hold_pins[i] is held HIGH; clear: held LOW." @since 2.11 */
+    uint8_t  reserved[6];         /**< @reserved @doc "future use; must be 0." */
     uint8_t  pwr_pin_2;           /**< @doc "aux enable / battery-latch hold / pwr_latch_dff D input; 0 or 0xFF = firmware default." */
     uint8_t  pwr_pin_3;           /**< @doc "aux enable / battery-latch shutdown button / pwr_latch_dff CP clock; 0 or 0xFF = none/default." */
 } __attribute__((packed));

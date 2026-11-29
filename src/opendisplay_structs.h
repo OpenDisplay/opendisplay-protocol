@@ -19,7 +19,7 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.9   (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.10  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
  *   LAST CHANGED        2026-11-29
  *
@@ -66,9 +66,22 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.9)
+ *   Unreleased (since 2.10)
  *     - Add each payload-layout change here as it lands. On the next version bump,
  *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.10 (2026-11-29)  -- 4-bit calibration codes (16-gray palettes)
+ *     - MINOR, additive: DisplayCalibrationHead.cal_flags bit2 =
+ *       OD_DRIVE_CAL_FLAG_CODES_4BIT (carved from the reserved bits 2-7):
+ *       DisplayCalibrationEntry.codes packs 4-bit panel codes, pass p in bits
+ *       [4p+3:4p], at most 4 passes. For GRAY16 frames, whose 16 codes do not
+ *       fit the 2- or 3-bit layouts. CODES_3BIT and CODES_4BIT together are
+ *       invalid. A host that does not know the bit MUST NOT use the palette.
+ *     - Doc: a single-pass mode may carry a 0xB0 too; its palette is the
+ *       measured appearance of the mode's frame codes and takes the place of
+ *       the host's built-in palette for that scheme. No device reads 0xB0, and
+ *       hosts before 2.10 only use it for multi-pass and BWRY16 modes, so old
+ *       peers are unaffected.
  *
  *   2.9  (2026-11-29)  -- display_mode tail; built-in controller modes
  *     - MINOR, additive: the display_mode (0xAE) tail after seq[], version 1,
@@ -403,8 +416,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       9u
-#define OD_STRUCTS_VERSION_STR         "2.9"
+#define OD_STRUCTS_VERSION_MINOR       10u
+#define OD_STRUCTS_VERSION_STR         "2.10"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -1459,9 +1472,10 @@ enum DriveTempPolicy {
 #define OD_PANEL_FLAG_BUSY_USABLE   (1u << 0) /* @doc "the BUSY line can be polled; else use busy_fixed_delay_ms blind waits." */
 #define OD_PANEL_FLAG_LUT_SUPPORTED (1u << 1) /* @doc "panel honours a custom waveform (display_lut slots are meaningful)." */
 
-/* DisplayCalibrationHead.cal_flags @bits DriveCalFlags (bits 2-7 reserved). */
+/* DisplayCalibrationHead.cal_flags @bits DriveCalFlags (bits 3-7 reserved). */
 #define OD_DRIVE_CAL_FLAG_MEASURED  (1u << 0) /* @doc "lab[] values were photometrically measured on THIS unit; 0 = borrowed/nominal placeholder." */
 #define OD_DRIVE_CAL_FLAG_CODES_3BIT (1u << 1) /* @doc "DisplayCalibrationEntry.codes packs 3-bit panel codes, pass p in bits [3p+2:3p], so a palette covers at most 5 passes; clear = 2-bit codes. Set for panels whose frame codes are 3 bits (BWGBRY, BWGBRY_SPLIT: 0 K, 1 W, 2 Y, 3 R, 5 B, 6 G; 4 and 7 leave the pixel unchanged, so a pass may use them to keep the previous pass's colour). A host that does not know this bit MUST NOT use the palette." @since 2.4 */
+#define OD_DRIVE_CAL_FLAG_CODES_4BIT (1u << 2) /* @doc "DisplayCalibrationEntry.codes packs 4-bit panel codes, pass p in bits [4p+3:4p], so a palette covers at most 4 passes. Set for GRAY16 frames (0 black .. 15 white). Never together with CODES_3BIT. A host that does not know this bit MUST NOT use the palette." @since 2.10 */
 
 /** @struct DisplayModeHead  @packet 0xAE  @repeatable max=32  @since 1.6
  *  @doc "HEAD of a display_mode packet: one drive mode of one display. Body =
@@ -1551,7 +1565,9 @@ OD_STATIC_ASSERT(sizeof(struct DisplayLutHead) == 4, "DisplayLutHead wire size")
 
 /** @struct DisplayCalibrationHead  @packet 0xB0  @repeatable max=32  @since 1.6
  *  @doc "HEAD of a display_calibration packet: the renderable palette of one
- *  multi-pass mode. Body = this 4-byte head + entry_count repetitions of
+ *  mode -- a multi-pass mode, or (since 2.10) a single-pass mode whose frame
+ *  codes have a measured appearance that replaces the host's built-in palette
+ *  for that scheme. Body = this 4-byte head + entry_count repetitions of
  *  DisplayCalibrationEntry (8 B each). HOST-ONLY: the device skips this packet;
  *  it exists so a host image pipeline can quantise against real measured
  *  colour. Encoding and measurement live in ONE packet deliberately: a
@@ -1571,7 +1587,7 @@ OD_STATIC_ASSERT(sizeof(struct DisplayCalibrationHead) == 4, "DisplayCalibration
  *  do NOT apply display_panel.code_map to them (doing so swaps yellow and red
  *  on BWRY glass)." */
 struct DisplayCalibrationEntry {
-    uint16_t codes;           /**< @endian le @doc "packed panel codes, LSB-first: 2-bit codes with pass p in bits [2p+1:2p] (16 bits cover the 8-pass maximum), or, when cal_flags has OD_DRIVE_CAL_FLAG_CODES_3BIT, 3-bit codes with pass p in bits [3p+2:3p] (at most 5 passes; bit 15 zero)." */
+    uint16_t codes;           /**< @endian le @doc "packed panel codes, LSB-first: 2-bit codes with pass p in bits [2p+1:2p] (16 bits cover the 8-pass maximum), or, when cal_flags has OD_DRIVE_CAL_FLAG_CODES_3BIT, 3-bit codes with pass p in bits [3p+2:3p] (at most 5 passes; bit 15 zero), or, when cal_flags has OD_DRIVE_CAL_FLAG_CODES_4BIT (since 2.10), 4-bit codes with pass p in bits [4p+3:4p] (at most 4 passes)." */
     uint16_t lab_l;           /**< @endian le @doc "CIELAB L* x100, SIGNED int16 two's complement." */
     uint16_t lab_a;           /**< @endian le @doc "CIELAB a* x100, SIGNED int16 two's complement." */
     uint16_t lab_b;           /**< @endian le @doc "CIELAB b* x100, SIGNED int16 two's complement." */

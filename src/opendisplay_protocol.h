@@ -9,8 +9,8 @@
  *   image PIPE. A new engineer or an AI agent should be able to implement a
  *   fully-correct client from THIS FILE ALONE, without reading firmware.
  *
- *   OD_PROTOCOL_VERSION 2.5   (MAJOR.MINOR; see VERSIONING POLICY below)
- *   LAST CHANGED        2026-11-28
+ *   OD_PROTOCOL_VERSION 2.6   (MAJOR.MINOR; see VERSIONING POLICY below)
+ *   LAST CHANGED        2026-11-29
  *
  * --------------------------------------------------------------------------
  * VERSIONING POLICY
@@ -52,9 +52,26 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.5)
+ *   Unreleased (since 2.6)
  *     - Add each further wire-spec change here as it lands. On the next version
  *       bump, move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.6  (2026-11-29)  -- drive-mode rectangles; the native-controller ask
+ *     - MINOR: CMD_DRIVE_WRITE_START (0x0085) flag bit4 RECT with
+ *       [x:2][y:2][w:2][h:2] LE after old_etag: the mode is drawn on that
+ *       rectangle only. Whether a mode takes one, and how, is the config's to
+ *       say: display_mode tail mode_flags AREA / FAST and rect_align
+ *       (opendisplay_structs.h 2.9). RECT requires a non-zero, matching ETAG
+ *       claim (BAD_ARGS without one) and is never substituted: temp_policy
+ *       SUBSTITUTE refuses TEMP_RANGE instead. Firmware from 2.5 on refuses
+ *       bit4 as reserved (BAD_ARGS), so a host can try it on any 2.5 device;
+ *       DRIVE_WRITE_FLAG_RESERVED is now bits 5-7 (0xE0).
+ *     - MINOR: OD_ERR_DRIVE_ETAG_MISMATCH on a MATCHING claim. A built-in
+ *       controller (display_controller 0xB3) whose FAST mode needs its record
+ *       of the glass, lost since (a power cut), refuses the write with 0x09 and
+ *       KEEPS the displayed etag: the host sends the frame the glass shows in
+ *       the mode whose lut_slot[0] is LOAD_STATE, claiming and re-naming the
+ *       same etag, then retries. A mismatching claim still clears the etag.
  *     - ADDITIVE: CMD_READ_IDENT tail gains [board_len:1][board:board_len]
  *       after escapes: the release board this image was built for, ASCII, as
  *       in the release manifest's boards[].board (OD_IDENT_BOARD_MAX bytes at
@@ -348,8 +365,8 @@
  * when to bump which number. This marker describes the spec and is NOT sent on
  * the wire (the negotiated 0x0080 PIPE_VERSION is a separate field). */
 #define OD_PROTOCOL_VERSION_MAJOR      2u
-#define OD_PROTOCOL_VERSION_MINOR      5u
-#define OD_PROTOCOL_VERSION_STR        "2.5"
+#define OD_PROTOCOL_VERSION_MINOR      6u
+#define OD_PROTOCOL_VERSION_STR        "2.6"
 
 /* ==========================================================================
  * SECTION 1 -- COMMAND OPCODES (16-bit, big-endian on the wire)
@@ -496,7 +513,7 @@
  *            max_seq_steps = most steps one drive sequence may have;
  *            escapes = OD_IDENT_ESC_* drive-sequence escapes compiled in
  *                      beyond the base set.
- *            then (Unreleased, after 2.5):
+ *            then (2.6):
  *              [board_len:1][board:board_len]
  *            board = the release board this image was built for, ASCII
  *                    [a-z0-9_-], exactly the release manifest's boards[].board
@@ -1149,6 +1166,7 @@
  * @opcode: 0x0085   @name: CMD_DRIVE_WRITE_START   @dir: host->device
  * @request:  [0x00][0x85][mode:1][refresh:1][flags:1][rsv:2]
  *              [old_etag:4 BE]            present IFF flags bit3 ETAG (2.5)
+ *              [x:2][y:2][w:2][h:2] LE    present IFF flags bit4 RECT (2.6)
  *              [uncompressed_size:4 LE]   present IFF flags bit0 COMPRESSED
  *              [first data bytes...]
  * @response: [0x00][0x85][mode:1][passes:1][temp_c:1] on accept.
@@ -1203,7 +1221,52 @@
  *                          a new one with 0x0072 END's new_etag. Send only to
  *                          proto_minor >= 5: older firmware ignores flags it
  *                          does not know and would read old_etag as data.
- *         bits4-7 reserved, must be 0; refused BAD_ARGS from 2.5 on, so a
+ *                          THE ASK (2.6): a built-in controller (0xB3) whose
+ *                          mode is FAST (display_mode tail) draws against its
+ *                          own record of the glass. When that record is lost
+ *                          and the claim MATCHES, the write is refused 0x09
+ *                          with the displayed etag KEPT and nothing drawn. The
+ *                          host then sends the frame the glass shows in the
+ *                          mode whose lut_slot[0] is LOAD_STATE (0xFE),
+ *                          claiming that etag and naming it again as END's
+ *                          new_etag, and retries the original write. A stale
+ *                          prior is refused on the load-state write itself, so
+ *                          a wrong record is never loaded. Unclaimed whole
+ *                          frames in a FAST mode are drawn with the
+ *                          controller's full refresh instead of asking.
+ *         bit4 RECT        [x,y,w,h] u16 LE follow old_etag (2.6): the mode is
+ *                          drawn on that rectangle; the rest of the glass is
+ *                          left as it is. The stream is a w x h frame at the
+ *                          mode's colour_scheme (packed as a whole frame of
+ *                          that size), size = passes * bytes(w,h); a FAST
+ *                          SEQUENCE mode streams the rectangle's old plane
+ *                          then its new plane per pass (x2). A built-in
+ *                          controller FAST mode streams the new plane only and
+ *                          uses its own record (THE ASK above). Every pass
+ *                          uses the same rectangle.
+ *                          Rules, all checked at START before any panel I/O:
+ *                            - requires bit3 ETAG with a non-zero claim:
+ *                              BAD_ARGS without one, ETAG_MISMATCH if it does
+ *                              not match. END's new_etag names the composite,
+ *                              which only the host holding the prior can name.
+ *                            - the mode's tail must set AREA or FAST
+ *                              (opendisplay_structs.h, display_mode tail);
+ *                              neither, a non-linear frame layout, a load-state
+ *                              mode or PIPELINED -> UNSUPPORTED.
+ *                            - w, h > 0, x+w <= width, y+h <= height, x and w
+ *                              multiples of the mode's rect_align (0 = 8),
+ *                              itself a multiple of the scheme's pixels per
+ *                              byte -> else BAD_ARGS.
+ *                            - never substituted: temp_policy SUBSTITUTE
+ *                              refuses TEMP_RANGE, and a built-in controller
+ *                              asks rather than falling back to a full refresh.
+ *                            - a target that cannot draw a window (no
+ *                              WINDOW escape, no built-in controller) refuses
+ *                              UNSUPPORTED.
+ *                          Firmware from 2.5 refuses bit4 BAD_ARGS as
+ *                          reserved, so trying it is safe on any device that
+ *                          takes ETAG.
+ *         bits5-7 reserved, must be 0; refused BAD_ARGS from 2.5 on, so a
  *                          later flag cannot be misread by this firmware.
  * @rsv:   2 bytes, must be 0 unless INLINE_LUT. (Per-upload temperature was a candidate here;
  *         resolved instead by device-side temp_policy enforcement + the ACK's
@@ -1225,7 +1288,8 @@
 #define DRIVE_WRITE_FLAG_COMPRESSED    0x01u
 #define DRIVE_WRITE_FLAG_PIPELINED     0x02u   /* Firmware target only */
 #define DRIVE_WRITE_FLAG_ETAG          0x08u   /* old_etag:4 BE after the header (2.5) */
-#define DRIVE_WRITE_FLAG_RESERVED      0xF0u   /* bits 4-7: refused BAD_ARGS (2.5) */
+#define DRIVE_WRITE_FLAG_RECT          0x10u   /* x,y,w,h:2 LE each after old_etag (2.6) */
+#define DRIVE_WRITE_FLAG_RESERVED      0xE0u   /* bits 5-7: refused BAD_ARGS (2.5) */
 
 /* ==========================================================================
  * SECTION 2 -- RESPONSE / STATUS BYTES (8-bit)
@@ -1395,7 +1459,10 @@
 #define OD_ERR_DRIVE_ETAG_MISMATCH     0x09u   /* flags ETAG: old_etag != the displayed
                                                 * etag; the panel was not touched and the
                                                 * displayed etag is now 0 -- send a full
-                                                * frame (2.5) */
+                                                * frame (2.5). On a MATCHING claim: a
+                                                * built-in controller lost its record of
+                                                * the glass and asks for it, etag kept --
+                                                * see 0x0085 THE ASK (2.6) */
 
 /* --------------------------------------------------------------------------
  * 4h. UPLOAD-START errors -- scope: the START of CMD_DIRECT_WRITE_START

@@ -73,7 +73,7 @@
  *   2.9  (2026-11-29)  -- display_mode tail; built-in controller modes
  *     - MINOR, additive: the display_mode (0xAE) tail after seq[], version 1,
  *       is now in the spec (OD_DRIVE_MODE_EXT_*): ext_version, mode_flags,
- *       budget_cost, scrub_before, hold_mask, rect_align; every field after
+ *       budget_cost, scrub_before, hold_mask, held_k_code, rect_align; every field after
  *       mode_flags may be left off. mode_flags bit1 AREA and bit2 FAST say
  *       whether the mode takes a CMD_DRIVE_WRITE_START RECT (protocol 2.6)
  *       and how; rect_align is the rectangle's x/w granularity. A 2.8 reader
@@ -1500,7 +1500,11 @@ OD_STATIC_ASSERT(sizeof(struct DisplayModeHead) == 37, "DisplayModeHead wire siz
  *                    with a known prior (CMD_DRIVE_WRITE_START ETAG) the host
  *                    sends such a code for every unchanged pixel. 0x00 or
  *                    0xFF none
- *   [5] rect_align   x and w of a RECT write are multiples of this; 0 = 8.
+ *   [5] held_k_code  host only: the code to send for an unchanged pixel whose
+ *                    prior code is 0 (black), in place of the lowest hold code
+ *                    (a panel whose held black fades gets a top-up pulse that
+ *                    ends on K). 0xFF none
+ *   [6] rect_align   x and w of a RECT write are multiples of this; 0 = 8.
  *                    A multiple of the scheme's pixels per byte.
  * A tail may end after mode_flags; a missing field reads as its "none".
  * Later versions only append. A mode without a version-1 tail has no flags:
@@ -1510,7 +1514,9 @@ OD_STATIC_ASSERT(sizeof(struct DisplayModeHead) == 37, "DisplayModeHead wire siz
 #define OD_DRIVE_MODE_EXT_OFF_BUDGET 2u
 #define OD_DRIVE_MODE_EXT_OFF_SCRUB  3u
 #define OD_DRIVE_MODE_EXT_OFF_HOLD   4u
-#define OD_DRIVE_MODE_EXT_OFF_ALIGN  5u
+#define OD_DRIVE_MODE_EXT_OFF_HELD_K 5u
+#define OD_DRIVE_MODE_EXT_OFF_ALIGN  6u
+#define OD_DRIVE_MODE_HELD_K_NONE    0xFFu
 #define OD_DRIVE_MODE_SCRUB_NONE     0xFFu
 #define OD_DRIVE_MODE_RECT_ALIGN_DEFAULT 8u
 

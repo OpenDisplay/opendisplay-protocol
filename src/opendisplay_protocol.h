@@ -9,7 +9,7 @@
  *   image PIPE. A new engineer or an AI agent should be able to implement a
  *   fully-correct client from THIS FILE ALONE, without reading firmware.
  *
- *   OD_PROTOCOL_VERSION 2.6   (MAJOR.MINOR; see VERSIONING POLICY below)
+ *   OD_PROTOCOL_VERSION 2.7   (MAJOR.MINOR; see VERSIONING POLICY below)
  *   LAST CHANGED        2026-11-29
  *
  * --------------------------------------------------------------------------
@@ -52,9 +52,25 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.6)
+ *   Unreleased (since 2.7)
  *     - Add each further wire-spec change here as it lands. On the next version
  *       bump, move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.7  (2026-11-29)  -- deep-sleep cycle
+ *     - MINOR: CMD_DEEP_SLEEP (0x0053) extended form. After the existing
+ *       [first:2 BE] the host may append [ver:1 = 0x01][flags:1][cycle:4 LE]
+ *       [first32:4 LE]: sleep `first` now, then wake every `cycle` seconds.
+ *       Flag bit0 PERSIST writes `cycle` into the stored
+ *       PowerOption.deep_sleep_time_seconds when it differs; without it the
+ *       cycle lives in RTC memory until a reset, a config write or the next
+ *       extended 0x0053. Old firmware already ignores bytes past the first
+ *       two, so it does the one-shot `first` and keeps its cycle. Unlike the
+ *       short forms, the extended form is ACKed before the device sleeps:
+ *       [0x00][0x53][status:1][cycle:4 LE] (OD_DEEP_SLEEP_CYCLE_*). A 2-byte
+ *       ACK or silence means the target did not understand the tail.
+ *       New NACK codes 0x03 BAD_ARGS and 0x04 PERSIST_FAILED; new constants
+ *       OD_DEEP_SLEEP_EXT_VERSION, OD_DEEP_SLEEP_FLAG_*, OD_DEEP_SLEEP_MIN/
+ *       MAX/PERSIST_MAX_SECONDS, OD_DEEP_SLEEP_EXT_LEN.
  *
  *   2.6  (2026-11-29)  -- drive-mode rectangles; the native-controller ask
  *     - MINOR: CMD_DRIVE_WRITE_START (0x0085) flag bit4 RECT with
@@ -365,8 +381,8 @@
  * when to bump which number. This marker describes the spec and is NOT sent on
  * the wire (the negotiated 0x0080 PIPE_VERSION is a separate field). */
 #define OD_PROTOCOL_VERSION_MAJOR      2u
-#define OD_PROTOCOL_VERSION_MINOR      6u
-#define OD_PROTOCOL_VERSION_STR        "2.6"
+#define OD_PROTOCOL_VERSION_MINOR      7u
+#define OD_PROTOCOL_VERSION_STR        "2.7"
 
 /* ==========================================================================
  * SECTION 1 -- COMMAND OPCODES (16-bit, big-endian on the wire)
@@ -843,31 +859,87 @@
  *                configured deep_sleep_time_seconds); NOT an error.
  *              - len == 1 is malformed -> logged, treated as no override
  *                (not rejected). Bytes beyond the 2 seconds bytes are ignored
- *                (forward compatibility).
- * @response: FIRE-AND-FORGET. ACK/NACK are OPTIONAL / best-effort; a sender
- *            MUST NOT expect, block on, or infer success/failure from any
- *            frame. The SUCCESS path emits NO frame: the device enters deep
+ *                by firmware older than 2.7 (forward compatibility).
+ *            EXTENDED (2.7), payload length >= OD_DEEP_SLEEP_EXT_LEN (12):
+ *            [0x00][0x53][first:2 BE][ver:1][flags:1][cycle:4 LE][first32:4 LE]
+ *              - first   = min(first32, 65535) when first32 != 0, so a pre-2.7
+ *                          device (which reads only these two bytes) still
+ *                          sleeps the right length, capped at 18.2 h.
+ *              - ver     = OD_DEEP_SLEEP_EXT_VERSION (0x01). Any other value:
+ *                          the tail is ignored and the request is the short
+ *                          one-shot form above.
+ *              - flags   bit0 OD_DEEP_SLEEP_FLAG_PERSIST; bits 1-7 RESERVED,
+ *                          must be 0 (non-zero -> NACK 0x03). Bit1 is held
+ *                          for a future "first32 is a unix time".
+ *              - cycle   seconds between every wake AFTER the first one.
+ *                          0 = keep the current cycle. Otherwise
+ *                          OD_DEEP_SLEEP_MIN_SECONDS..OD_DEEP_SLEEP_MAX_SECONDS
+ *                          (60 s .. 7 days); with PERSIST at most
+ *                          OD_DEEP_SLEEP_PERSIST_MAX_SECONDS (65535, the
+ *                          width of the stored field) and never 0.
+ *              - first32 seconds until the first wake. 0 = use `first`; when
+ *                          both are 0 the first sleep is one cycle long.
+ *                          Same 60 s .. 7 days range. Out-of-range values in
+ *                          the extended form are REFUSED (NACK 0x03), not
+ *                          clamped as the short form's 60 s floor is.
+ *            Without PERSIST the cycle is held in RTC memory: it survives deep
+ *            sleep and is dropped by a reset, a power-off wake (RTC power-off
+ *            boards), a config write (0x0040/0x0041) or the next extended
+ *            0x0053. With PERSIST, a cycle that differs from the stored
+ *            deep_sleep_time_seconds is written to it (the stored config
+ *            record is rewritten, as by a config write), so a later config
+ *            read returns it; an equal cycle writes nothing.
+ * @response: SHORT FORMS: FIRE-AND-FORGET. ACK/NACK are OPTIONAL / best-effort;
+ *            a sender MUST NOT expect, block on, or infer success/failure from
+ *            any frame. The SUCCESS path emits NO frame: the device enters deep
  *            sleep and BLE drops -- treat disconnect/silence as "delivered".
+ *            EXTENDED FORM (2.7): the device ACKs BEFORE it sleeps, then drops:
+ *              [0x00][0x53][status:1][cycle:4 LE]
+ *                status = OD_DEEP_SLEEP_CYCLE_RTC (0x00, held in RTC memory),
+ *                         OD_DEEP_SLEEP_CYCLE_PERSISTED (0x01, written), or
+ *                         OD_DEEP_SLEEP_CYCLE_UNCHANGED (0x02, PERSIST asked,
+ *                         stored value already equal, nothing written);
+ *                cycle  = the cycle now in force.
+ *            The ACK is flushed with a bounded wait; on a slow link it can
+ *            still be lost. A host that needs certainty reads the config
+ *            (PERSIST) or watches the next wake. A 2-byte [0x00][0x53] ACK, or
+ *            silence, means the target did not understand the tail (Silabs;
+ *            firmware before 2.7) and treated the request as a short form.
  *              [0xFF][0x53][0x01][0x00]  deep sleep disabled in config.
  *              [0xFF][0x53][0x02][0x00]  mains-powered; refuses to sleep.
+ *              [0xFF][0x53][0x03][0x00]  extended form: bad arguments.
+ *              [0xFF][0x53][0x04][0x00]  extended form: PERSIST write failed.
  *              [0xFF][0x53][0x00][0x00]  unsupported target (nRF; may instead
  *                                        stay silent and log).
  *              [0xFE][0x53]              auth required (no live session).
  * @errors:   NACK data[0] scoped to opcode 0x53 (OD_ERR_DEEP_SLEEP_*, see
  *            SECTION 4c): 0x00 UNSUPPORTED, 0x01 DISABLED
  *            (deep_sleep_time_seconds == 0), 0x02 NOT_BATTERY (power_mode
- *            != 1). CRITICAL client rule: 0x01/0x02 mean "rejected -- device
- *            still AWAKE and reachable"; ONLY 0x00 means the target lacks deep
- *            sleep. Never conflate them.
- * @state:    session required when security enabled. The override is consumed
- *            at sleep entry; the next wake (and every later one) reverts to the
- *            configured cadence. An aborted sleep discards the override.
- * @limits:   optional [seconds:2 BE]; ceiling 65535 s (wire width). Recommended
- *            client-side floor >= 10 s (wake-storm guard).
+ *            != 1), 0x03 BAD_ARGS, 0x04 PERSIST_FAILED. CRITICAL client rule:
+ *            0x01-0x04 mean "rejected -- device still AWAKE and reachable,
+ *            nothing changed"; ONLY 0x00 means the target lacks deep sleep.
+ *            Never conflate them. The extended form cannot turn deep sleep on
+ *            (0x01 still applies) or off (cycle 0 never persists).
+ * @state:    session required when security enabled, for every form (PERSIST
+ *            changes stored config, so it is never exempt, whatever
+ *            SecurityConfig REWRITE_ALLOWED says). The short-form override is
+ *            consumed at sleep entry; the next wake reverts to the cycle in
+ *            force. An aborted sleep discards the first-sleep override but
+ *            keeps an accepted cycle.
+ * @limits:   short form [seconds:2 BE], ceiling 65535 s; extended form 60 s ..
+ *            7 days (persisted cycle <= 65535 s). Recommended client-side
+ *            floor >= 10 s for the short form (wake-storm guard). PERSIST
+ *            costs one config-record write when the value changes: hosts
+ *            should persist the usual cycle and send one-off gaps (night) as
+ *            first32 rather than persisting twice a day.
  * @targets:  Firmware (ESP32: honors duration, incl. D-FF-latch HW -- target
  *            design, see @changed; reTerminal E1001/2/3 have no latch and
- *            already plain timer-sleep) | Silabs (ACKs, IGNORES payload, enters
- *            EM4) | nRF targets: unsupported.
+ *            already plain timer-sleep; extended form from Unified 3.x with
+ *            2.7) | Silabs (ACKs [0x00][0x53], IGNORES payload, enters EM4
+ *            with button/NFC wake only -- no timer) | nRF targets:
+ *            unsupported. Hosts MUST NOT send the extended form to a target
+ *            that does not answer it; a 2-byte ACK from Silabs means the
+ *            device is now off until a button press.
  * @changed:  BREAKING vs shipped firmware -- opcode moved 0x0052 -> 0x0053
  *            (swapped with CMD_POWER_OFF within the unreleased 2.1 line). The
  *            [seconds:2 BE] payload shipped on 0x0052 (Firmware PR #97), so a
@@ -877,9 +949,21 @@
  *            request/response byte layout is otherwise UNCHANGED.
  * @since:    [seconds:2 BE] one-shot payload shipped in-2.x on 0x0052 (Firmware
  *            PR #97); documented, moved to 0x0053, and error namespace added
- *            in 2.1.
+ *            in 2.1. Extended form (cycle, PERSIST, ACK) in 2.7.
  * -------------------------------------------------------------------------- */
 #define CMD_DEEP_SLEEP                 0x0053u
+
+/* CMD_DEEP_SLEEP extended form (2.7): tail layout, flags, ranges, ACK status. */
+#define OD_DEEP_SLEEP_EXT_LEN              12u      /* payload bytes after the opcode */
+#define OD_DEEP_SLEEP_EXT_VERSION          0x01u
+#define OD_DEEP_SLEEP_FLAG_PERSIST         0x01u    /* write cycle into stored config */
+#define OD_DEEP_SLEEP_FLAG_RESERVED        0xFEu    /* must be 0; bit1 held for unix time */
+#define OD_DEEP_SLEEP_MIN_SECONDS          60u
+#define OD_DEEP_SLEEP_MAX_SECONDS          604800u  /* 7 days */
+#define OD_DEEP_SLEEP_PERSIST_MAX_SECONDS  65535u   /* width of deep_sleep_time_seconds */
+#define OD_DEEP_SLEEP_CYCLE_RTC            0x00u    /* ACK status: cycle held in RTC memory */
+#define OD_DEEP_SLEEP_CYCLE_PERSISTED      0x01u    /* ACK status: cycle written to config */
+#define OD_DEEP_SLEEP_CYCLE_UNCHANGED      0x02u    /* ACK status: stored cycle already equal */
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x0070   @name: CMD_DIRECT_WRITE_START   @dir: host->device
@@ -1423,16 +1507,18 @@
 
 /* --------------------------------------------------------------------------
  * 4c. DEEP-SLEEP errors -- scope: CMD_DEEP_SLEEP (0x0053) ONLY.
- *     NACK frame: [0xFF][0x53][err][0x00].  Byte values 0x00..0x02 are reused
+ *     NACK frame: [0xFF][0x53][err][0x00].  Byte values 0x00..0x04 are reused
  *     from other namespaces -- scoped by the echoed opcode, as always. Note
  *     0x00 IS a valid error code here (a NACK's data[0], never a success
- *     marker). CLIENT RULE: 0x01/0x02 mean "rejected, device still AWAKE and
+ *     marker). CLIENT RULE: 0x01-0x04 mean "rejected, device still AWAKE and
  *     reachable"; ONLY 0x00 means deep sleep is unsupported on the target.
  *     Never conflate the two classes.
  * -------------------------------------------------------------------------- */
 #define OD_ERR_DEEP_SLEEP_UNSUPPORTED  0x00u   /* target has no deep sleep (nRF) */
 #define OD_ERR_DEEP_SLEEP_DISABLED     0x01u   /* deep_sleep_time_seconds == 0 in config */
 #define OD_ERR_DEEP_SLEEP_NOT_BATTERY  0x02u   /* power_mode != 1 (mains-powered) */
+#define OD_ERR_DEEP_SLEEP_BAD_ARGS     0x03u   /* extended form: range, reserved flag, PERSIST > 65535 */
+#define OD_ERR_DEEP_SLEEP_PERSIST_FAILED 0x04u /* extended form: stored-config write failed */
 
 /* --------------------------------------------------------------------------
  * 4d. POWER-OFF errors -- scope: CMD_POWER_OFF (0x0052) ONLY.

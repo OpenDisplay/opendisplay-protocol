@@ -19,9 +19,9 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.7   (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.9   (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
- *   LAST CHANGED        2026-11-28
+ *   LAST CHANGED        2026-11-29
  *
  *   The two version schemes carried here are DISTINCT (see §6 Q2 of the plan):
  *     - OD_STRUCTS_VERSION_* : documents this spec file, like protocol.h's
@@ -66,9 +66,24 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.8)
+ *   Unreleased (since 2.9)
  *     - Add each payload-layout change here as it lands. On the next version bump,
  *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.9  (2026-11-29)  -- display_mode tail; built-in controller modes
+ *     - MINOR, additive: the display_mode (0xAE) tail after seq[], version 1,
+ *       is now in the spec (OD_DRIVE_MODE_EXT_*): ext_version, mode_flags,
+ *       budget_cost, scrub_before, hold_mask, rect_align; every field after
+ *       mode_flags may be left off. mode_flags bit1 AREA and bit2 FAST say
+ *       whether the mode takes a CMD_DRIVE_WRITE_START RECT (protocol 2.6)
+ *       and how; rect_align is the rectangle's x/w granularity. A 2.8 reader
+ *       stops at 37 + seq_len and never sees the tail.
+ *     - MINOR, additive: display_mode on a display_controller (0xB3) display
+ *       carries no sequence; lut_slot[0] names the controller's waveform,
+ *       0xFE (OD_DRIVE_NATIVE_LOAD_STATE) the load-state mode, and lut_slot[1]
+ *       an optional waveform drawn before it (0xFF none). Firmware that
+ *       predates lut_slot[1] draws lut_slot[0] alone.
+ *     - Doc: the banner's OD_STRUCTS_VERSION line said 2.7 under 2.8.
  *
  *   2.8  (2026-11-28)  -- compressed drive sequences (0xAE) and waveforms (0xAF)
  *     - MINOR, additive: display_mode.seq_len bit 15 (OD_MODE_SEQ_COMPRESSED)
@@ -388,8 +403,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       8u
-#define OD_STRUCTS_VERSION_STR         "2.8"
+#define OD_STRUCTS_VERSION_MINOR       9u
+#define OD_STRUCTS_VERSION_STR         "2.9"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -1451,8 +1466,9 @@ enum DriveTempPolicy {
 /** @struct DisplayModeHead  @packet 0xAE  @repeatable max=32  @since 1.6
  *  @doc "HEAD of a display_mode packet: one drive mode of one display. Body =
  *  this 37-byte head + seq[seq_len] (the encoded drive sequence; see the
- *  section banner for the step/escape grammar). Body length = 37 + seq_len,
- *  carried in SinglePacketHeaderEx.length." */
+ *  section banner for the step/escape grammar) + an optional tail (since 2.9,
+ *  OD_DRIVE_MODE_EXT_*). Body length = 37 + seq_len + tail, carried in
+ *  SinglePacketHeaderEx.length." */
 struct DisplayModeHead {
     uint8_t  instance_number; /**< @doc "display instance this mode belongs to (DisplayConfig.instance_number)." */
     uint8_t  mode_index;      /**< @doc "mode id named by CMD_DRIVE_WRITE_START's mode byte; unique per display." */
@@ -1462,7 +1478,7 @@ struct DisplayModeHead {
     uint8_t  temp_min_c;      /**< @doc "lower temperature bound, SIGNED int8 two's complement, degrees C." */
     uint8_t  temp_max_c;      /**< @doc "upper temperature bound, SIGNED int8 two's complement, degrees C." */
     uint8_t  temp_policy;     /**< @enum DriveTempPolicy @doc "device-enforced out-of-window behaviour." */
-    uint8_t  lut_slot[8];     /**< @doc "waveform slot per pass (display_lut.lut_slot); 0xFF = no custom waveform for that pass. Entries past `passes` are 0xFF." */
+    uint8_t  lut_slot[8];     /**< @doc "waveform slot per pass (display_lut.lut_slot); 0xFF = no custom waveform for that pass. Entries past `passes` are 0xFF. On a display_controller (0xB3) display the mode has seq_len 0 and passes 1, and the slots name the controller's own waveforms instead: lut_slot[0] the waveform that draws the frame (IT8951: the waveform file's mode number), or OD_DRIVE_NATIVE_LOAD_STATE; lut_slot[1] a waveform drawn from the same frame before it (e.g. INIT before GC16), or OD_DRIVE_NATIVE_NONE. The mode's color_scheme sets the frame's depth." @since 2.9 */
     uint8_t  vsn1[8];         /**< @doc "per-pass waveform byte-3 patch value; 0 = none. Entries past `passes` are 0." */
     uint16_t seq_len;         /**< @endian le @doc "bits 14..0 (OD_MODE_SEQ_LEN_MASK): byte length of the seq[] tail that follows this head, as stored. Bit 15 (OD_MODE_SEQ_COMPRESSED): seq[] is a raw DEFLATE stream (RFC 1951, no zlib header, window at most 1024 B) that inflates to the step grammar; the stored length is still the low 15 bits, so a mode's optional tail starts at 37 + (seq_len & OD_MODE_SEQ_LEN_MASK). A device without an inflater, or whose inflated-sequence buffer is too small, treats the mode as absent (CMD_DRIVE_WRITE_START NACKs it as a bad mode)." */
 } __attribute__((packed));
@@ -1471,6 +1487,41 @@ OD_STATIC_ASSERT(sizeof(struct DisplayModeHead) == 37, "DisplayModeHead wire siz
 /* display_mode.seq_len @bits DisplayModeSeqLen (since 2.8). */
 #define OD_MODE_SEQ_COMPRESSED      (1u << 15) /* @doc "seq[] is a raw DEFLATE stream (window <= 1024 B); the device inflates it before validating the steps." */
 #define OD_MODE_SEQ_LEN_MASK        0x7FFFu    /* @doc "stored byte length of seq[]." */
+
+/* display_mode TAIL (since 2.9): optional bytes after seq[], at
+ * 37 + (seq_len & OD_MODE_SEQ_LEN_MASK) up to the body length. Version 1:
+ *   [0] ext_version  OD_DRIVE_MODE_EXT_VERSION; another value: ignore the tail
+ *   [1] mode_flags   OD_DRIVE_MODE_FLAG_*; bits 3-7 reserved, 0
+ *   [2] budget_cost  host only: units of the panel's update budget one update
+ *                    uses; 0 = a stock/scrub mode, which resets the count
+ *   [3] scrub_before host only: mode_index the host runs right before pass 1;
+ *                    0xFF none
+ *   [4] hold_mask    host only: bit n = frame code n leaves a pixel as it is;
+ *                    with a known prior (CMD_DRIVE_WRITE_START ETAG) the host
+ *                    sends such a code for every unchanged pixel. 0x00 or
+ *                    0xFF none
+ *   [5] rect_align   x and w of a RECT write are multiples of this; 0 = 8.
+ *                    A multiple of the scheme's pixels per byte.
+ * A tail may end after mode_flags; a missing field reads as its "none".
+ * Later versions only append. A mode without a version-1 tail has no flags:
+ * it takes no rectangle. */
+#define OD_DRIVE_MODE_EXT_VERSION    1u
+#define OD_DRIVE_MODE_EXT_OFF_FLAGS  1u
+#define OD_DRIVE_MODE_EXT_OFF_BUDGET 2u
+#define OD_DRIVE_MODE_EXT_OFF_SCRUB  3u
+#define OD_DRIVE_MODE_EXT_OFF_HOLD   4u
+#define OD_DRIVE_MODE_EXT_OFF_ALIGN  5u
+#define OD_DRIVE_MODE_SCRUB_NONE     0xFFu
+#define OD_DRIVE_MODE_RECT_ALIGN_DEFAULT 8u
+
+/* display_mode tail mode_flags @bits DriveModeFlags (since 2.9). */
+#define OD_DRIVE_MODE_FLAG_EXPERIMENTAL (1u << 0) /* @doc "host only: not a stock mode; offer it as experimental." */
+#define OD_DRIVE_MODE_FLAG_AREA      (1u << 1) /* @doc "takes a RECT: the mode's waveform drives every pixel in the rectangle to its target and nothing outside it. No prior on the wire. Declare it only where the controller refreshes just the window (UC81xx partial window, IT8951 DPY_AREA); most SPI controllers refresh the whole panel from RAM." */
+#define OD_DRIVE_MODE_FLAG_FAST      (1u << 2) /* @doc "takes a RECT with a differential waveform (DU, A2, fast LUTs) that draws against the prior. A sequence mode streams the rectangle's old plane, then its new plane, and its sequence makes old == new outside the window, so a whole-panel refresh leaves the rest alone. On a built-in controller (0xB3) no old plane is sent: the controller's record of the glass is used, and asked for when lost (protocol 0x0085 THE ASK); there FAST also marks a whole-frame write as needing that record." */
+
+/* display_mode lut_slot[] on a display_controller (0xB3) display (since 2.9). */
+#define OD_DRIVE_NATIVE_LOAD_STATE   0xFEu /* @doc "lut_slot[0]: draw nothing; the frame becomes the controller's record of what the glass shows (sent when the device asks, protocol 0x0085 THE ASK)." */
+#define OD_DRIVE_NATIVE_NONE         0xFFu /* @doc "lut_slot[1]: no waveform before lut_slot[0]." */
 
 /** @struct DisplayLutHead  @packet 0xAF  @repeatable max=8  @since 1.6
  *  @doc "HEAD of a display_lut packet: one waveform slot AT ITS REAL SIZE

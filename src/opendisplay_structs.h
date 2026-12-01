@@ -19,7 +19,7 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.13  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.14  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
  *   LAST CHANGED        2026-12-01
  *
@@ -66,9 +66,14 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.13)
+ *   Unreleased (since 2.14)
  *     - Add each payload-layout change here as it lands. On the next version bump,
  *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.14 (2026-12-01)  -- manufacturer ids 6-8
+ *     - MINOR, additive: ManufacturerId 6 OD_MANUFACTURER_GOOD_DISPLAY and
+ *       7 OD_MANUFACTURER_ROCKBASE (already used by config.yaml and the
+ *       simple-config presets), 8 OD_MANUFACTURER_PAPERLESSPAPER.
  *
  *   2.13 (2026-12-01)  -- display_calibration colour space; absolute white
  *     - Doc: display_calibration (0xB0) Lab is CIELAB D50 / 2 degree,
@@ -453,8 +458,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       13u
-#define OD_STRUCTS_VERSION_STR         "2.13"
+#define OD_STRUCTS_VERSION_MINOR       14u
+#define OD_STRUCTS_VERSION_STR         "2.14"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -642,7 +647,10 @@ enum ManufacturerId {
     OD_MANUFACTURER_WAVESHARE   = 2, /**< @doc "Waveshare Electronics" */
     OD_MANUFACTURER_SOL         = 3, /**< @doc "SOL" */
     OD_MANUFACTURER_OPENDISPLAY = 4, /**< @doc "OpenDisplay (free giveaways only)" */
-    OD_MANUFACTURER_SOLDERED    = 5  /**< @doc "Soldered Electronics" */
+    OD_MANUFACTURER_SOLDERED    = 5, /**< @doc "Soldered Electronics" */
+    OD_MANUFACTURER_GOOD_DISPLAY = 6, /**< @doc "Good Display" */
+    OD_MANUFACTURER_ROCKBASE    = 7, /**< @doc "RockBase IoT" */
+    OD_MANUFACTURER_PAPERLESSPAPER = 8 /**< @doc "paperlesspaper (OpenPaper frames)" */
 };
 
 /* SystemConfig.communication_modes @bits CommunicationModes (bits 3-7 reserved). */

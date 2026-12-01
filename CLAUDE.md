@@ -13,10 +13,11 @@ This is one repo inside the larger OpenDisplay multi-repo workspace (see `../CLA
 `src/opendisplay_protocol.h` is the source of truth. **Two derived artifacts must never drift from it:**
 
 1. **Byte-for-byte vendored copies** in each firmware repo (siblings on disk):
-   - `Firmware/include/opendisplay_protocol.h`
-   - `Firmware_NRF54/src/opendisplay_protocol.h`
-   - `Firmware_Silabs/opendisplay_protocol.h`
+   - `Firmware_Unified/shared/protocol/opendisplay_protocol.h` (3.x: ESP32, nRF52840, nRF54, BG22)
+   - `Firmware/include/opendisplay_protocol.h` (2.x line)
    - `Firmware_NRF/opendisplay_protocol.h`
+
+   Firmware_NRF54 and Firmware_Silabs are archived and no longer receive copies.
 2. **Generated Python module** `src/opendisplay_protocol.py` (Python can't `#include` C).
 
 **Never hand-edit a vendored copy or the generated `.py`.** Edit the canonical `.h`, then propagate and verify:

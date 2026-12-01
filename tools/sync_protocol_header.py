@@ -18,10 +18,12 @@ gen_swift_protocol.py --check, ...).
 
 VENDORED COPIES (byte-identical)
     protocol:                                structs:
-    Firmware/include/opendisplay_protocol.h  Firmware/include/opendisplay_structs.h
-    Firmware_NRF54/src/opendisplay_protocol.h Firmware_NRF54/src/opendisplay_structs.h
-    Firmware_Silabs/opendisplay_protocol.h   Firmware_Silabs/opendisplay_structs.h
-    Firmware_NRF/opendisplay_protocol.h      Firmware_NRF/opendisplay_structs.h
+    Firmware_Unified/shared/protocol/opendisplay_protocol.h  Firmware_Unified/shared/protocol/opendisplay_structs.h
+    Firmware/include/opendisplay_protocol.h                  Firmware/include/opendisplay_structs.h
+    Firmware_NRF/opendisplay_protocol.h                      Firmware_NRF/opendisplay_structs.h
+
+    Firmware_NRF54 and Firmware_Silabs are archived (replaced by Firmware_Unified)
+    and no longer receive copies.
 
     NOTE: `structs` copies land in firmware only after each repo ADOPTS the shared
     header (shared-types-plan phase 2). Until then --check reports them
@@ -38,13 +40,13 @@ USAGE -- maintainer (firmware repos are siblings of this repo on disk)
     tools/sync_protocol_header.py --push                        # both headers -> all copies
     tools/sync_protocol_header.py --check                       # verify all copies
     tools/sync_protocol_header.py --check --artifact protocol   # only opendisplay_protocol.h
-    tools/sync_protocol_header.py --check --only Firmware_Silabs
-    tools/sync_protocol_header.py --push  --artifact structs --only Firmware_NRF54
+    tools/sync_protocol_header.py --check --only Firmware_Unified
+    tools/sync_protocol_header.py --push  --artifact structs --only Firmware_Unified
     tools/sync_protocol_header.py --list                        # show the copy map
 
 USAGE -- firmware-repo CI (only that repo checked out; fetch canonical from GitHub)
     tools/sync_protocol_header.py --check \
-        --canonical-url https://raw.githubusercontent.com/davelee98/opendisplay-protocol/main/src/opendisplay_protocol.h \
+        --canonical-url https://raw.githubusercontent.com/OpenDisplay/opendisplay-protocol/main/src/opendisplay_protocol.h \
         --dest include/opendisplay_protocol.h
 
 EXIT CODES
@@ -67,7 +69,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent          # opendisplay-protocol/
 DEFAULT_BASE = REPO_ROOT.parent                             # siblings live here (…/OD)
 
-RAW_BASE = "https://raw.githubusercontent.com/davelee98/opendisplay-protocol/main/src/"
+RAW_BASE = "https://raw.githubusercontent.com/OpenDisplay/opendisplay-protocol/main/src/"
 
 
 class Artifact:
@@ -81,23 +83,21 @@ class Artifact:
 
 
 # The two canonical headers vendored into firmware. `structs` destinations mirror
-# `protocol`'s per-repo layout (NRF54 already uses src/, Silabs the repo root).
+# `protocol`'s per-repo layout.
 ARTIFACTS = {
     "protocol": Artifact(
         "protocol", "src/opendisplay_protocol.h",
         {
+            "Firmware_Unified": "Firmware_Unified/shared/protocol/opendisplay_protocol.h",
             "Firmware":        "Firmware/include/opendisplay_protocol.h",
-            "Firmware_NRF54":  "Firmware_NRF54/src/opendisplay_protocol.h",
-            "Firmware_Silabs": "Firmware_Silabs/opendisplay_protocol.h",
             "Firmware_NRF":    "Firmware_NRF/opendisplay_protocol.h",
         },
     ),
     "structs": Artifact(
         "structs", "src/opendisplay_structs.h",
         {
+            "Firmware_Unified": "Firmware_Unified/shared/protocol/opendisplay_structs.h",
             "Firmware":        "Firmware/include/opendisplay_structs.h",
-            "Firmware_NRF54":  "Firmware_NRF54/src/opendisplay_structs.h",
-            "Firmware_Silabs": "Firmware_Silabs/opendisplay_structs.h",
             "Firmware_NRF":    "Firmware_NRF/opendisplay_structs.h",
         },
     ),

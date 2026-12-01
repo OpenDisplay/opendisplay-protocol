@@ -19,9 +19,9 @@ second definition to drift out of sync:
  vendored byte-for-byte      generated (parsed)           generated (parsed)
  sync_protocol_header.py     gen_python_protocol.py        gen_js_protocol.py
       │                            │                             │
- Firmware/include/…          opendisplay_protocol.py       opendisplay_protocol.js
- Firmware_NRF54/src/…              │                       opendisplay_protocol.d.ts
- Firmware_Silabs/…           → py-opendisplay                    │
+ Firmware_Unified/shared/    opendisplay_protocol.py       opendisplay_protocol.js
+   protocol/…                      │                       opendisplay_protocol.d.ts
+ Firmware/include/… (2.x)    → py-opendisplay                    │
  Firmware_NRF/…                (Python clients)            → JS / TS clients
 
         both generators share ONE parser:  tools/protocol_model.py

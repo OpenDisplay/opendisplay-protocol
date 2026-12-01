@@ -19,7 +19,7 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.15  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.16  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
  *   LAST CHANGED        2026-12-01
  *
@@ -66,9 +66,23 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.15)
+ *   Unreleased (since 2.16)
  *     - Add each payload-layout change here as it lands. On the next version bump,
  *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.16 (2026-12-01)  -- wake cause and sleep timing in the MSD (issue #15)
+ *     - MINOR, additive: SleepFlags bit 1 OD_SLEEP_FLAG_ADV_WAKE_INFO (carved
+ *       from the reserved bits 1-7) and PowerOption.reserved[0] becomes
+ *       wake_info_byte_index (reserved shrinks to 3, the struct stays 30).
+ *       With the bit set, the device publishes a 4-byte MsdWakeInfo block in
+ *       MsdAdvertisement.dynamic starting at that index (0..7). Opt-in: a
+ *       config that zeroed the reserved bytes has the bit clear and publishes
+ *       nothing, and a reader on 2.15 ignores the byte.
+ *     - New: MsdWakeInfo (4 bytes, not a config packet): WakeCause in bits
+ *       0-3 of byte 0 with WakeInfoFlags in bits 4-7, seconds until sleep in
+ *       byte 1, and the length of the coming sleep in bytes 2-3 (SleepSpan:
+ *       seconds up to 32767, minutes above that, so the 7-day extended 0x0053
+ *       cycle fits).
  *
  *   2.15 (2026-12-01)  -- the OpenDisplay standard (protocol.h 2.9 SECTION 11)
  *     - MINOR, additive: ManufacturerData.reserved[0] (0x02 byte 16) becomes
@@ -487,8 +501,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       15u
-#define OD_STRUCTS_VERSION_STR         "2.15"
+#define OD_STRUCTS_VERSION_MINOR       16u
+#define OD_STRUCTS_VERSION_STR         "2.16"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -758,9 +772,10 @@ enum CapacityEstimator {
     OD_CAPACITY_EST_SEEED_LI_ION     = 5  /**< @doc "1S Li-ion, Seeed reTerminal E-series discharge curve" */
 };
 
-/* PowerOption.sleep_flags @bits SleepFlags (bits 1-7 reserved).
+/* PowerOption.sleep_flags @bits SleepFlags (bits 2-7 reserved).
  * Firmware ships bit0; config.yaml still lists it reserved_0 (yaml is behind). */
 #define OD_SLEEP_FLAG_BUTTON_WAKE_DISABLE   (1u << 0) /* @doc "opt out of button wake from timer deep sleep (buttons sharing wake-hostile pads)" */
+#define OD_SLEEP_FLAG_ADV_WAKE_INFO         (1u << 1) /* @doc "publish MsdWakeInfo (4 bytes) in MsdAdvertisement.dynamic at PowerOption.wake_info_byte_index" @since 2.16 */
 
 /* PowerOption.battery_sense_flags @bits BatterySenseFlags (bits 1-7 reserved).
  * Firmware ships bit0; config.yaml still lists it reserved_0 (yaml is behind). */
@@ -791,7 +806,8 @@ struct PowerOption {
     uint8_t  charger_flags;            /**< @bits ChargerFlags @doc "charger polarity flags (bitfield)." */
     uint16_t min_wake_time_seconds;    /**< @endian le @unit s @doc "min awake window after first boot / button wake; 0 = default 120 s." */
     uint8_t  screen_timeout_seconds;   /**< @unit s @min 0 @max 30 @doc "EPD keep-alive: seconds the panel stays powered after a refresh before shutdown (values >30 clamped; 0 = power off immediately; forced 0 when an AXP2101 PMIC is present)." */
-    uint8_t  reserved[4];              /**< @reserved @doc "future use; must be 0." */
+    uint8_t  wake_info_byte_index;     /**< @min 0 @max 7 @doc "first MsdAdvertisement.dynamic index of the 4-byte MsdWakeInfo block. Read only when sleep_flags has OD_SLEEP_FLAG_ADV_WAKE_INFO; a value above 7 publishes nothing. Keep it clear of the button, touch and sensor slots." @since 2.16 */
+    uint8_t  reserved[3];              /**< @reserved @doc "future use; must be 0." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct PowerOption) == 30, "PowerOption wire size");
 
@@ -2016,9 +2032,10 @@ OD_STATIC_ASSERT(sizeof(struct ActionInfoResponse) == 8, "ActionInfoResponse wir
  * ==========================================================================
  * The 16-byte manufacturer-specific data record broadcast in BLE advertisements
  * AND returned by CMD_READ_MSD 0x0044. The 11-byte `dynamic` area holds
- * config-driven slots (button / touch / SHT40 / BQ27220) at the indices those
- * config packets specify (SensorData.msd_data_start_byte,
- * BinaryInputs.button_data_byte_index, TouchController.touch_data_start_byte).
+ * config-driven slots (button / touch / SHT40 / BQ27220 / wake info) at the
+ * indices those config packets specify (SensorData.msd_data_start_byte,
+ * BinaryInputs.button_data_byte_index, TouchController.touch_data_start_byte,
+ * PowerOption.wake_info_byte_index).
  * Verified against OD App Models/AdvertisementData.swift.
  * ========================================================================== */
 
@@ -2041,11 +2058,58 @@ OD_STATIC_ASSERT(sizeof(struct ActionInfoResponse) == 8, "ActionInfoResponse wir
  *  9th bit is status bit0; the 10th is implied 0 / reserved by firmware." */
 struct MsdAdvertisement {
     uint16_t company_id;         /**< @endian le @doc "BLE company identifier." */
-    uint8_t  dynamic[11];        /**< @doc "config-driven dynamic area: button/touch/SHT40/BQ27220 slots at indices set by the relevant config packets." */
+    uint8_t  dynamic[11];        /**< @doc "config-driven dynamic area: button/touch/SHT40/BQ27220/MsdWakeInfo slots at indices set by the relevant config packets." */
     uint8_t  chip_temperature;   /**< @doc "temperature as (T degC + 40) x 2, unsigned: 0.5 degC steps from -40 degC (0 = -40.0, 255 = +87.5), clamped to the byte." @changed "2.15: encoding documented; was 'firmware-defined offset'." */
     uint8_t  battery_voltage_low; /**< @unit 10mV @doc "low 8 bits of the 10-bit battery voltage (10 mV units); high bit in status bit0." */
     uint8_t  status;             /**< @bits MsdStatusBits @doc "status flags + battery voltage MSB + main-loop counter nibble." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct MsdAdvertisement) == 16, "MsdAdvertisement wire size");
+
+/** @enum WakeCause  @width 1  @since 2.16
+ *  @doc "Why the device is awake (MsdWakeInfo.cause_flags bits 0-3). Fixed at
+ *  boot for the whole wake window. Values 10-14 are reserved; a reader shows
+ *  them as unknown." */
+enum WakeCause {
+    OD_WAKE_CAUSE_UNKNOWN      = 0,  /**< @doc "the target could not tell" */
+    OD_WAKE_CAUSE_POWER_ON     = 1,  /**< @doc "cold power-on: battery in, USB plugged, power switch or rocker turned on" */
+    OD_WAKE_CAUSE_TIMER        = 2,  /**< @doc "the deep-sleep timer ran out (MCU timer)" */
+    OD_WAKE_CAUSE_BUTTON       = 3,  /**< @doc "a button or other GPIO woke it from deep sleep" */
+    OD_WAKE_CAUSE_RTC_POWER_ON = 4,  /**< @doc "an external RTC (e.g. PCF8563) switched the power back on after a power-off sleep" */
+    OD_WAKE_CAUSE_RESET_PIN    = 5,  /**< @doc "the reset pin" */
+    OD_WAKE_CAUSE_SOFTWARE     = 6,  /**< @doc "software reset: reboot command, OTA, config write" */
+    OD_WAKE_CAUSE_WATCHDOG     = 7,  /**< @doc "watchdog, panic or CPU lockup" */
+    OD_WAKE_CAUSE_BROWNOUT     = 8,  /**< @doc "supply brownout" */
+    OD_WAKE_CAUSE_NFC_FIELD    = 9,  /**< @doc "an NFC field woke it" */
+    OD_WAKE_CAUSE_OTHER        = 15  /**< @doc "a cause the target knows but this list does not name" */
+};
+
+/* MsdWakeInfo.cause_flags @bits WakeInfoFlags. Bits 0-3 hold the WakeCause,
+ * bits 4-5 are flags, bits 6-7 are reserved and sent as 0. */
+#define OD_WAKE_INFO_CAUSE_MASK          0x0Fu    /* @doc "mask for the bits 0-3 WakeCause" */
+#define OD_WAKE_INFO_FLAG_EXTERNAL_POWER (1u << 4) /* @doc "on external power (USB / mains); the device is not counting down to sleep" */
+#define OD_WAKE_INFO_FLAG_SLEEP_OVERRIDE (1u << 5) /* @doc "next_sleep comes from a CMD_DEEP_SLEEP 0x0053 override or a non-persisted cycle, not the stored deep_sleep_time_seconds" */
+
+/* MsdWakeInfo.next_sleep (SleepSpan): bit 15 picks the unit of bits 0-14.
+ * Writers use seconds when the value fits in 15 bits (up to 32767 s, 9.1 h)
+ * and minutes above that (up to 32767 min, 22.7 days; covers the 7-day
+ * OD_DEEP_SLEEP_MAX_SECONDS). */
+#define OD_SLEEP_SPAN_UNIT_MINUTES       0x8000u  /* @doc "bit 15: bits 0-14 count minutes, not seconds" */
+#define OD_SLEEP_SPAN_VALUE_MASK         0x7FFFu  /* @doc "mask for the 15-bit count" */
+#define OD_SLEEP_SPAN_NO_TIMED_WAKE      0x0000u  /* @doc "the next sleep has no timed wake (button or power-on only)" */
+#define OD_SLEEP_SPAN_UNKNOWN            0xFFFFu  /* @doc "not going to sleep, or the length is not known" */
+#define OD_WAKE_INFO_SLEEP_IN_NONE       0xFFu    /* @doc "MsdWakeInfo.sleep_in_s: no sleep scheduled (external power, a host connected, deep sleep off, unknown)" */
+
+/** @struct MsdWakeInfo  @since 2.16
+ *  @doc "4-byte block a device publishes in MsdAdvertisement.dynamic when
+ *  PowerOption.sleep_flags has OD_SLEEP_FLAG_ADV_WAKE_INFO, at
+ *  PowerOption.wake_info_byte_index. It is in every advertisement of the wake
+ *  window (passive scanners miss a last-moment burst). A host computes the
+ *  next wake as (time it saw sleep_in_s) + sleep_in_s + next_sleep." */
+struct MsdWakeInfo {
+    uint8_t  cause_flags;  /**< @bits WakeInfoFlags @doc "bits 0-3 WakeCause, bit 4 EXTERNAL_POWER, bit 5 SLEEP_OVERRIDE, bits 6-7 reserved (0)." */
+    uint8_t  sleep_in_s;   /**< @unit s @doc "seconds until the device sleeps, 0-254, counting down through the window. 0xFF (OD_WAKE_INFO_SLEEP_IN_NONE) = no sleep scheduled; it reads 0xFF while a host is connected and resumes counting when the host leaves." */
+    uint16_t next_sleep;   /**< @endian le @doc "length of the coming sleep (SleepSpan): bit 15 = minutes, else seconds; 0x0000 = no timed wake; 0xFFFF = unknown / not sleeping." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct MsdWakeInfo) == 4, "MsdWakeInfo wire size");
 
 #endif /* OPENDISPLAY_STRUCTS_H */

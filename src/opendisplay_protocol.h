@@ -58,6 +58,13 @@
  *   Unreleased (since 2.9)
  *     - Add each further wire-spec change here as it lands. On the next version
  *       bump, move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *     - Doc only (client rules; no wire value changes, displays unaffected):
+ *       clients MUST still work with 2.x firmware displays that need no quirk
+ *       handling (11.0, 11.2 MUST 14). 11.2 MUST 5 stops on MSD bit 2 only
+ *       for displays that are not 2.x, and also on [0x00][cmd_lo][0xFF];
+ *       MUST 6 accepts the 2.x empty-config ACK and the 65-byte legacy 0x26;
+ *       MUST 13 ignores 0x02 byte 16 on 2.x; the SHOULD no longer hides a
+ *       device on MSD bit 2 alone.
  *
  *   2.9  (2026-12-01)  -- the OpenDisplay standard; third-party firmware
  *     - NEW SECTION 11 -- OPENDISPLAY (THE STANDARD): the normative minimum for
@@ -2061,7 +2068,12 @@
  *   - OLD FIRMWARE is Firmware_Unified 3.0.0-3.3.x and Firmware_NRF 3.0.1.
  *     It does not fully conform, and clients MUST still work with it. The one
  *     exception is retired colour scheme 8, which conforming clients refuse.
- *     2.x firmware is out of scope.
+ *   - 2.X FIRMWARE is Firmware 2.x (ESP32, nRF52840), Firmware_Silabs 2.x
+ *     and Firmware_NRF54 1.x; a client knows it by 0x0043 major <= 2. It
+ *     does not conform either. Clients MUST still work with a 2.x display
+ *     that needs no quirk handling (11.2 MUST 14). A 2.x display with a quirk
+ *     is out of scope: a client MAY support it, and otherwise refuses with a
+ *     message. This is a client rule only; it asks nothing of displays.
  *
  * 11.1 DISPLAY
  *   MUST
@@ -2170,18 +2182,22 @@
  *       security unless MSD bits or a refusal frame say otherwise. With
  *       fw_target 0x80, derive no protocol behaviour from 0x0043.
  *   (5) SECURITY (the client has no keys): before uploading, stop with a
- *       clear message when MSD bit 2 or 3 is set (where the platform exposes
- *       advertisement data), IDENT flag 0x10 or 0x20 is set, mDNS tls=1, or
- *       any reply is exactly [0x00][cmd_lo][0xFE] or [0xFF][cmd_lo][0xFD].
+ *       clear message when MSD bit 3 is set (where the platform exposes
+ *       advertisement data); MSD bit 2 is set and the display is not 2.x (on
+ *       2.x, bit 2 means "connection requested"); IDENT flag 0x10 or 0x20 is
+ *       set; mDNS tls=1; or any reply is exactly [0x00][cmd_lo][0xFE],
+ *       [0x00][cmd_lo][0xFF] (2.x decrypt failure) or [0xFF][cmd_lo][0xFD].
  *       Claim mode means "setup in progress, try later"; claimed means "needs
  *       the owner's key".
  *   (6) READ THE CONFIG with 0x0040: reassemble by chunk number up to total,
- *       dropping exact repeats; [0xFF][0x40][0x00][0x00] or total 0 = no
- *       config, cannot upload; walk legacy packets (0x01-0x2D) by their fixed
- *       sizes and skip 0x80+ packets by their length; REQUIRE 0x01, 0x02, 0x04
- *       and 0x20; use the 0x20 with instance_number 0 and the 0xB1 of the same
- *       instance. The CRC MAY be checked; a mismatch SHOULD be logged, not
- *       fatal.
+ *       dropping exact repeats; [0xFF][0x40][0x00][0x00] or total 0 (2.x
+ *       Silabs / NRF54 send [0x00][0x40][0x00 0x00][0x00 0x00]) = no config,
+ *       cannot upload; walk legacy packets (0x01-0x2D) by their fixed sizes
+ *       (a 0x26 with exactly 65 bytes left before the CRC is the 2.x legacy
+ *       WiFi form) and skip 0x80+ packets by their length; REQUIRE 0x01,
+ *       0x02, 0x04 and 0x20; use the 0x20 with instance_number 0 and the 0xB1
+ *       of the same instance. The CRC MAY be checked; a mismatch SHOULD be
+ *       logged, not fatal.
  *   (7) USE from 0x20: pixel_width (offset 4), pixel_height (6), rotation
  *       (14), color_scheme (21), transmission_modes bits 0-1 (22), frame
  *       layout (33-41), reserved (42-45). From 0xB1: code_map (body offset
@@ -2213,9 +2229,34 @@
  *  (13) RESPECT firmware_flags when offering config writes, presets,
  *       firmware updates or factory reset (an upload-only client MAY ignore
  *       them): 11.7. When writing 0x02 back to the same device, keep byte 16
- *       as read.
+ *       as read. On a 2.x display byte 16 is reserved: ignore it and treat
+ *       the display as OpenDisplay firmware.
+ *  (14) WORK WITH 2.X DISPLAYS THAT NEED NO QUIRK HANDLING (11.0). Without
+ *       IDENT, a client knows a display is 2.x from 0x0043 major <= 2. Such a
+ *       display is in scope when all of these hold:
+ *       - 0x20 bytes 33-45 are all zero (2.x ignores the frame layout, so a
+ *         non-zero layout is refused by MUST 8 anyway);
+ *       - the scheme is 0, 1, 2, 3, 4 or 6. GRAY4 (5) and 7 are quirks on 2.x
+ *         (Silabs 2.x packs GRAY4 as one 2-bpp plane; every 2.x line sizes
+ *         scheme 7 as 1 bpp);
+ *       - pixel_width x cell_bits is a multiple of 8. Silabs 2.x sizes planes
+ *         flat (ceil(w x h x bpp / 8)), which matches the padded frame only
+ *         then. A client MAY send an unaligned width (ESP32 / nRF52840 2.x pad
+ *         rows) but SHOULD warn;
+ *       - for BWRY (3) the identity map is right. 2.x has no 0xB1, so a client
+ *         uses identity, except for the panels whose map py-opendisplay and
+ *         the website keep in built-in tables (panel_ic 0x001D, and 0x001E in
+ *         the website), which it MUST either map the same way or refuse.
+ *       Everything else works with the rules above unchanged: the client goes
+ *       on without 0x0046 (MUST 4), sends 230-byte chunks (2.x accepts
+ *       242-251), waits 130 s for 0x73 (2.x ESP32 loops up to ~126 s),
+ *       accepts auto-END and a late [0x00][0x72] (MUST 11), and times out on
+ *       DATA / END that 2.x ignores without a reply. 2.x LAN uses the same
+ *       mDNS service, port and framing as 11.4.
  *   SHOULD: read 0x0043 for diagnostics; read the MSD bits before connecting,
- *   so a claim-mode or claimed device is skipped without a connection;
+ *   so a claimed device (bit 3) is skipped without a connection, but bit 2
+ *   alone SHOULD NOT hide a device before connecting, because on 2.x it means
+ *   "connection requested";
  *   implement every standard scheme (11.6); show the manufacturer and the
  *   firmware version for a THIRD_PARTY display.
  *   MAY: compress (zlib, window <= 9 bits) only when transmission_modes bit 0

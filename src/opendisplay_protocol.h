@@ -52,9 +52,28 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.7)
+ *   Unreleased (since 2.8)
  *     - Add each further wire-spec change here as it lands. On the next version
  *       bump, move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.8  (2026-12-01)  -- SEC2: claim, session and key opcodes
+ *     - MINOR: the SEC2 security values firmware 3.x ships (Firmware_Unified
+ *       docs/SECURITY_V2.md revision 2), adopted unchanged from its provisional
+ *       od_sec2_wire.h: CMD_SEC_STATUS 0x0054, CMD_SEC_CLAIM 0x0055,
+ *       CMD_SEC_AUTH 0x0056, CMD_SEC_KEY 0x0057 and their sub-opcodes
+ *       (OD_SEC2_*); one error namespace OD_SEC_ERR_* (SECTION 4h); the sealed
+ *       record (SECTION 10: status 0xE5, record NACKs 0xF1-0xF3, the claim-mode
+ *       refusal [0xFF][cmd_lo][0xFD]); AUTH_STATUS_V2_REQUIRED 0x05;
+ *       OD_ERR_CONFIG_SECRET_NEEDS_CLAIM / _KEY_MISMATCH (SECTION 4g);
+ *       READ_IDENT tail flags bits 3-6 (OD_IDENT_FLAG_SEC_V2, _CLAIMED,
+ *       _CLAIM_MODE, _LEGACY_SECRETS).
+ *     - Kept MINOR on purpose: a 2.x peer reads every existing byte as before,
+ *       and READ_IDENT reports OD_PROTOCOL_VERSION_MINOR as proto_minor, which
+ *       hosts compare to detect features; a MAJOR bump would reset it to 0.
+ *       What 3.x firmware no longer does (the v1 envelope of SECTION 8 and the
+ *       0x0050 handshake) is a firmware-line change, described in SECTION 10.
+ *     - Universal framing: the 3.x gate's auth-required frame is
+ *       [0x00][cmd_lo][0xFE] (documented next to the 2.x shape).
  *
  *   2.7  (2026-11-29)  -- deep-sleep cycle
  *     - MINOR: CMD_DEEP_SLEEP (0x0053) extended form. After the existing
@@ -333,6 +352,10 @@
  *     - When security is enabled, EVERY command except AUTHENTICATE requires a
  *       live authenticated session; otherwise the device replies
  *       [0xFE][cmd_echo] (RESP_AUTH_REQUIRED) and drops the request.
+ *     - Firmware 3.x (SEC2, SECTION 10) replies [0x00][cmd_lo][0xFE] instead:
+ *       a gated command on a claimed device with no live session. The plaintext
+ *       set there is AUTHENTICATE (0x0050, refused), FIRMWARE_VERSION, READ_MSD,
+ *       READ_IDENT and the SEC_* handshake opcodes (0x0054-0x0056).
  *
  *   CHUNK BUDGETS (max DATA bytes per frame, image/direct-write path)
  *     - Unencrypted : 230 bytes.
@@ -381,8 +404,8 @@
  * when to bump which number. This marker describes the spec and is NOT sent on
  * the wire (the negotiated 0x0080 PIPE_VERSION is a separate field). */
 #define OD_PROTOCOL_VERSION_MAJOR      2u
-#define OD_PROTOCOL_VERSION_MINOR      7u
-#define OD_PROTOCOL_VERSION_STR        "2.7"
+#define OD_PROTOCOL_VERSION_MINOR      8u
+#define OD_PROTOCOL_VERSION_STR        "2.8"
 
 /* ==========================================================================
  * SECTION 1 -- COMMAND OPCODES (16-bit, big-endian on the wire)
@@ -560,6 +583,10 @@
                                                 * packets, or mode 0 breaks the mode-0 rule */
 #define OD_IDENT_FLAG_BUILTIN_DRIVER   0x04u   /* a display is driven by a native controller
                                                 * driver selected by config packet 0xB3 */
+#define OD_IDENT_FLAG_SEC_V2           0x08u   /* SEC2 module present (every 3.x build) (@since 2.8) */
+#define OD_IDENT_FLAG_CLAIMED          0x10u   /* SEC2 state CLAIMED or LOCKED (@since 2.8) */
+#define OD_IDENT_FLAG_CLAIM_MODE       0x20u   /* in claim mode (@since 2.8) */
+#define OD_IDENT_FLAG_LEGACY_SECRETS   0x40u   /* as OD_SEC2_SFLAG_LEGACY_SECRETS (@since 2.8) */
 
 /* CMD_READ_IDENT tail: longest board name after board_len. */
 #define OD_IDENT_BOARD_MAX             32u
@@ -964,6 +991,141 @@
 #define OD_DEEP_SLEEP_CYCLE_RTC            0x00u    /* ACK status: cycle held in RTC memory */
 #define OD_DEEP_SLEEP_CYCLE_PERSISTED      0x01u    /* ACK status: cycle written to config */
 #define OD_DEEP_SLEEP_CYCLE_UNCHANGED      0x02u    /* ACK status: stored cycle already equal */
+
+/* --------------------------------------------------------------------------
+ * @opcode: 0x0054   @name: CMD_SEC_STATUS   @dir: host->device
+ * @request:  [0x00][0x54]  (no payload)
+ * @response: [0x00][0x54][sec_ver:1][state:1][flags:1][window_s:2 LE][uid:8]
+ *              [timeout_s:2 LE][dflags:1][renders_left:1]   (19 bytes)
+ *            sec_ver      = OD_SEC2_VERSION;
+ *            state        = OD_SEC2_STATE_*;
+ *            flags        = OD_SEC2_SFLAG_*;
+ *            window_s     = whole seconds left in claim mode, 0 outside it;
+ *            uid          = the device identity bound into every transcript;
+ *            timeout_s    = lifetime a session opened now gets;
+ *            dflags       = OD_SEC2_DFLAG_*;
+ *            renders_left = confirmation codes left in this claim-mode
+ *                           session (3..0), 0 outside claim mode.
+ * @errors:   [0xFF][0x54][0x00][err], err = OD_SEC_ERR_* (SECTION 4h).
+ * @state:    ALWAYS PLAINTEXT and never gated. Unauthenticated, so advisory:
+ *            a client uses it to pick its next step and never deletes a key
+ *            because of it.
+ * @targets:  Firmware_Unified 3.x (all targets)
+ * @since:    2.8
+ * -------------------------------------------------------------------------- */
+#define CMD_SEC_STATUS                 0x0054u
+
+/* --------------------------------------------------------------------------
+ * @opcode: 0x0055   @name: CMD_SEC_CLAIM   @dir: host->device
+ * @request:  [0x00][0x55][sub:1][frag:1][chunk...]   (fragmented, see below)
+ *              sub 0x01 BEGIN   body [ver=OD_SEC2_VERSION][frag_max:1][Qc:64]  66 B
+ *              sub 0x02 NONCE   body [Nc:16]                                   16 B
+ *              sub 0x03 CONFIRM body [tag_c:16]                                16 B
+ *              sub 0x04 ABORT   empty
+ *              sub 0x05 EXIT    empty: leave claim mode without a key
+ * @response: [0x00][0x55][sub:1][frag:1][chunk...], to the LAST fragment only:
+ *              BEGIN   reply [dflags:1][Qd:64][Cd:16]          81 B
+ *              NONCE   reply [Nd:16][W:28]                     44 B
+ *              CONFIRM reply [tag_d:16][timeout_s:2 LE]        18 B
+ *              ABORT / EXIT reply: one LAST fragment, no chunk. After the EXIT
+ *              reply the device leaves claim mode and restarts, unclaimed.
+ * @errors:   [0xFF][0x55][sub][err], err = OD_SEC_ERR_* (SECTION 4h); sub is
+ *            0x00 when the request was too short to carry one.
+ * @state:    PLAINTEXT, BLE only (WRONG_TRANSPORT over LAN). Allowed in claim
+ *            mode (power-cycle gesture, or a fresh device's first boot);
+ *            otherwise NOT_IN_CLAIM_MODE / ALREADY_CLAIMED / LOCKED. EXIT is
+ *            accepted in claim mode from any peer.
+ *            FRAGMENTS: frag bit 7 = LAST (OD_SEC2_FRAG_LAST), bits 0-6 = index
+ *            0, 1, 2 ... in order; the body is the chunks concatenated and has
+ *            a fixed length per sub (no length field). frag_max (20..244, the
+ *            whole fragment frame incl. the 4 header bytes) is declared in
+ *            BEGIN. Device->host: every non-LAST fragment carries exactly
+ *            frag_max - 4 bytes. Host->device: any split, each non-LAST
+ *            fragment >= 1 byte. No notification for a non-LAST fragment;
+ *            5 s between fragments or the reassembly is dropped silently.
+ *            Computations, timers and the confirmation code:
+ *            Firmware_Unified docs/SECURITY_V2.md sections 3.3, 7 and 8.
+ * @limits:   largest body 82 B; index 127 without LAST is MALFORMED.
+ * @targets:  Firmware_Unified 3.x (all targets)
+ * @since:    2.8
+ * -------------------------------------------------------------------------- */
+#define CMD_SEC_CLAIM                  0x0055u
+
+/* --------------------------------------------------------------------------
+ * @opcode: 0x0056   @name: CMD_SEC_AUTH   @dir: host->device
+ * @request:  [0x00][0x56][sub:1][frag:1][chunk...]   (fragmented as 0x0055)
+ *              sub 0x01 HELLO  body [ver=OD_SEC2_VERSION][frag_max:1][Qc:64][Nc:16]  82 B
+ *              sub 0x02 FINISH body [tag_c:16]                                      16 B
+ * @response: [0x00][0x56][sub:1][frag:1][chunk...]:
+ *              HELLO  reply [dflags:1][Qd:64][Nd:16]           81 B
+ *              FINISH reply [tag_d:16][timeout_s:2 LE]         18 B
+ *            After FINISH a session is live on this connection: every frame
+ *            in both directions is a sealed record (SECTION 10).
+ * @errors:   [0xFF][0x56][sub][err], err = OD_SEC_ERR_* (SECTION 4h).
+ * @state:    PLAINTEXT, BLE only, claimed device only (NOT_CLAIMED otherwise).
+ *            Device key plus a fresh ECDH per session (forward secrecy):
+ *            Firmware_Unified docs/SECURITY_V2.md section 9.
+ * @targets:  Firmware_Unified 3.x (all targets)
+ * @since:    2.8
+ * -------------------------------------------------------------------------- */
+#define CMD_SEC_AUTH                   0x0056u
+
+/* --------------------------------------------------------------------------
+ * @opcode: 0x0057   @name: CMD_SEC_KEY   @dir: host->device
+ * @request:  SEALED ONLY (SECTION 10). Plaintext inside the record: [sub:1][body]
+ *              sub 0x01 ROTATE          empty
+ *              sub 0x02 ROTATE_CONFIRM  [tag:16]
+ *              sub 0x03 UNCLAIM         [0xA5][0x5A]  (guard bytes)
+ * @response: sealed; inside: [0x00][0x57][sub][body]
+ *              ROTATE reply [K_new:16]; ROTATE_CONFIRM / UNCLAIM reply empty.
+ * @errors:   sealed [0xFF][0x57][sub][err], err = OD_SEC_ERR_* (SECTION 4h).
+ * @state:    BLE only, claimed device with a live session. The device does the
+ *            work and persists first, then replies. A lost ROTATE reply leaves
+ *            the old key in force; the pending key dies with the session.
+ *            UNCLAIM scrubs the secrets and the key. Firmware_Unified
+ *            docs/SECURITY_V2.md section 11.
+ * @targets:  Firmware_Unified 3.x (all targets)
+ * @since:    2.8
+ * -------------------------------------------------------------------------- */
+#define CMD_SEC_KEY                    0x0057u
+
+/* SEC2 shared values (Firmware_Unified docs/SECURITY_V2.md sections 3-11). */
+#define OD_SEC2_VERSION                0x02u   /* sec_ver in SEC_STATUS; ver in BEGIN / HELLO */
+#define OD_SEC2_STATUS_LEN             19u     /* SEC_STATUS response, whole frame */
+#define OD_SEC2_FRAG_LAST              0x80u   /* frag byte bit 7; bits 0-6 = index */
+
+/* SEC_STATUS state byte. */
+#define OD_SEC2_STATE_UNCLAIMED        0u
+#define OD_SEC2_STATE_CLAIM_PENDING    1u      /* a claim started on this connection, not confirmed */
+#define OD_SEC2_STATE_CLAIMED          2u
+#define OD_SEC2_STATE_LOCKED           3u      /* key unreadable with evidence of a claim: factory reset */
+
+/* SEC_STATUS flags byte. */
+#define OD_SEC2_SFLAG_CLAIM_MODE       0x01u
+#define OD_SEC2_SFLAG_SESSION_ACTIVE   0x02u   /* on this connection */
+#define OD_SEC2_SFLAG_RESET_PENDING    0x04u
+#define OD_SEC2_SFLAG_LEGACY_SECRETS   0x08u   /* unclaimed, stored config holds 2.x secrets */
+#define OD_SEC2_SFLAG_ROTATION_SUGGESTED 0x10u /* key migrated from 2.x */
+#define OD_SEC2_SFLAG_CLAIM_MODE_FRESH 0x20u   /* claim mode of a new device, not the gesture */
+#define OD_SEC2_SFLAG_CONFIG_LOCKED    0x40u
+
+/* dflags: device capability byte, in SEC_STATUS and every transcript. */
+#define OD_SEC2_DFLAG_HAS_PANEL        0x01u
+#define OD_SEC2_DFLAG_HAS_RESET_PIN    0x02u
+#define OD_SEC2_DFLAG_KEY_LEGACY       0x04u   /* key migrated from 2.x; always 0 in a claim */
+#define OD_SEC2_DFLAG_CLAIM_MODE_FRESH 0x08u
+
+/* Sub-opcodes. */
+#define OD_SEC2_CLAIM_BEGIN            0x01u
+#define OD_SEC2_CLAIM_NONCE            0x02u
+#define OD_SEC2_CLAIM_CONFIRM          0x03u
+#define OD_SEC2_CLAIM_ABORT            0x04u
+#define OD_SEC2_CLAIM_EXIT             0x05u
+#define OD_SEC2_AUTH_HELLO             0x01u
+#define OD_SEC2_AUTH_FINISH            0x02u
+#define OD_SEC2_KEY_ROTATE             0x01u
+#define OD_SEC2_KEY_ROTATE_CONFIRM     0x02u
+#define OD_SEC2_KEY_UNCLAIM            0x03u
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x0070   @name: CMD_DIRECT_WRITE_START   @dir: host->device
@@ -1446,6 +1608,7 @@
 #define AUTH_STATUS_ALREADY            0x02u   /* already authenticated */
 #define AUTH_STATUS_NOT_CONFIG         0x03u   /* encryption not configured */
 #define AUTH_STATUS_RATE_LIMIT         0x04u   /* >=10 attempts / 60 s */
+#define AUTH_STATUS_V2_REQUIRED        0x05u   /* firmware 3.x: claimed device, use SEC_AUTH 0x0056 (@since 2.8) */
 #define AUTH_STATUS_ERROR              0xFFu   /* generic error */
 
 /* ==========================================================================
@@ -1573,6 +1736,33 @@
 #define OD_ERR_CONFIG_WRITE_FAILED     0x00u   /* malformed, oversize or storage error */
 #define OD_ERR_CONFIG_WRITE_BUSY       0x01u   /* refused while a display pass reads the
                                                 * stored config; nothing stored, retry */
+#define OD_ERR_CONFIG_SECRET_NEEDS_CLAIM 0x10u /* 3.x: the config carries secrets (WiFi
+                                                * password, keys) and the device is not
+                                                * claimed (@since 2.8) */
+#define OD_ERR_CONFIG_KEY_MISMATCH     0x11u   /* 3.x: 0x27 names a key other than the
+                                                * device key (@since 2.8) */
+
+/* --------------------------------------------------------------------------
+ * 4h. SEC2 errors -- scope: CMD_SEC_STATUS..CMD_SEC_KEY (0x0054-0x0057), one
+ *     namespace for all four.  NACK frame: [0xFF][cmd_lo][sub][err], always
+ *     plaintext for 0x0054-0x0056, sealed for 0x0057.  sub = the request's
+ *     sub byte, 0x00 when it was too short to carry one.
+ * -------------------------------------------------------------------------- */
+#define OD_SEC_ERR_MALFORMED           0x01u   /* length, fragment, version or sub */
+#define OD_SEC_ERR_BAD_STATE           0x02u   /* message out of order: restart */
+#define OD_SEC_ERR_RATE_LIMITED        0x03u   /* too many handshake starts: wait 60 s */
+#define OD_SEC_ERR_NOT_IN_CLAIM_MODE   0x04u   /* unclaimed, normal mode: ask for the gesture */
+#define OD_SEC_ERR_ALREADY_CLAIMED     0x05u   /* has a key: use SEC_AUTH */
+#define OD_SEC_ERR_NOT_CLAIMED         0x06u   /* SEC_AUTH / SEC_KEY without a key */
+#define OD_SEC_ERR_AUTH_FAILED         0x07u   /* proof or confirmation tag mismatch */
+#define OD_SEC_ERR_EXPIRED             0x08u   /* step after its timeout: restart */
+#define OD_SEC_ERR_BAD_POINT           0x09u   /* peer public key failed validation */
+#define OD_SEC_ERR_CRYPTO_ERROR        0x0Au   /* device engine failure (RNG, ECC) */
+#define OD_SEC_ERR_STORAGE_ERROR       0x0Bu   /* persisting failed, previous state kept */
+#define OD_SEC_ERR_BUSY                0x0Cu   /* another long operation: retry */
+#define OD_SEC_ERR_ATTEMPTS_EXHAUSTED  0x0Du   /* third code used: claim mode ends */
+#define OD_SEC_ERR_LOCKED              0x0Eu   /* key unreadable: factory reset */
+#define OD_SEC_ERR_WRONG_TRANSPORT     0x0Fu   /* SEC_CLAIM / AUTH / KEY over LAN */
 
 /* --------------------------------------------------------------------------
  * 4f. RAW-SPI errors -- scope: CMD_SPI_RAW (0x0084) ONLY.
@@ -1744,5 +1934,46 @@
 #define OD_LAN_MAX_PAYLOAD             4094u   /* max payload bytes after the prefix; == OD_LAN_MAX_FRAME - 2 */
 #define OD_LAN_MDNS_SERVICE            "_opendisplay._tcp"  /* DNS-SD service; FQDN "_opendisplay._tcp.local." */
 #define OD_LAN_READ_TIMEOUT_S          30u     /* idle timeout: drop a client after this many seconds of no traffic */
+
+/* ==========================================================================
+ * SECTION 10 -- SEC2 SEALED RECORDS (firmware 3.x)
+ * ==========================================================================
+ * Firmware 3.x (Firmware_Unified) replaces the SECTION 8 envelope and the
+ * 0x0050 handshake with SEC2. A claimed device opens a session with
+ * CMD_SEC_AUTH (0x0056); from then on every frame on that connection is a
+ * sealed record, AES-128-CCM with a 12-byte tag:
+ *
+ *   H->D  [cmd_hi][cmd_lo][ctr:4 LE][C][T:12]
+ *         a = 0x02 || cmd_hi || cmd_lo,  p = the command payload
+ *   D->H  [0xE5][ctr:4 LE][C][T:12]      (OD_SEC2_SEALED_STATUS)
+ *         a = 0x02 || 0xE5,  p = the whole plaintext response frame
+ *         [status][cmd_echo][data...]
+ *   nonce13 = dir:1 || ctr:4 LE || 0x00 * 8,  dir 0x48 'H' / 0x44 'D';
+ *   one key and one counter per direction; the first frame uses counter 1.
+ *
+ * Sealed frames are never fragmented: len + 3 <= ATT MTU. Overhead is 18 B
+ * host->device and 17 B device->host. Empty payloads are legal. Three bad
+ * tags tear the session down. Plaintext in every state, inside a session too:
+ * AUTHENTICATE, SEC_STATUS, SEC_CLAIM, SEC_AUTH, FIRMWARE_VERSION, READ_MSD,
+ * READ_IDENT; on a claimed device every other
+ * opcode without a live session gets [0x00][cmd_lo][0xFE]. On a claimed
+ * device, plaintext LAN answers SESSION_REQUIRED; LAN uses TLS-PSK with a
+ * key derived from the device key (SECTION 9 rule 4 applies with that key).
+ * 0x0050 on 3.x answers AUTH_STATUS_V2_REQUIRED (claimed) or
+ * AUTH_STATUS_NOT_CONFIG (unclaimed). Key derivation, the record rules and
+ * the session lifetime: Firmware_Unified docs/SECURITY_V2.md sections 9-12.
+ *
+ * Record-layer NACKs travel inside a sealed D->H frame as [0xFF][cmd_lo][code].
+ * The claim-mode refusal is a dispatcher refusal like the 0xFE oversize one:
+ * [0xFF][cmd_lo][0xFD], plaintext on an unclaimed device, sealed after a
+ * claim. 0xF4 is reserved and never sent.
+ * ========================================================================== */
+#define OD_SEC2_SEALED_STATUS          0xE5u   /* first byte of a sealed D->H frame */
+#define OD_SEC_NACK_RECORD             0xF1u   /* record malformed */
+#define OD_SEC_NACK_REPLAY             0xF2u   /* counter not above the last accepted */
+#define OD_SEC_NACK_INTEGRITY          0xF3u   /* tag check failed */
+#define OD_GATE_CLAIM_MODE             0xFDu   /* refused: the device is in claim mode */
+#define OD_SEC2_SEALED_OVERHEAD_H2D    18u     /* cmd 2 + ctr 4 + tag 12 */
+#define OD_SEC2_SEALED_OVERHEAD_D2H    17u     /* status 1 + ctr 4 + tag 12 */
 
 #endif /* OPENDISPLAY_PROTOCOL_H */

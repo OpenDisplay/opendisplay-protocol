@@ -19,9 +19,9 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.11  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.13  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
- *   LAST CHANGED        2026-11-29
+ *   LAST CHANGED        2026-12-01
  *
  *   The two version schemes carried here are DISTINCT (see §6 Q2 of the plan):
  *     - OD_STRUCTS_VERSION_* : documents this spec file, like protocol.h's
@@ -66,9 +66,23 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.12)
+ *   Unreleased (since 2.13)
  *     - Add each payload-layout change here as it lands. On the next version bump,
  *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.13 (2026-12-01)  -- display_calibration colour space; absolute white
+ *     - Doc: display_calibration (0xB0) Lab is CIELAB D50 / 2 degree,
+ *       MEDIA-RELATIVE: XYZ / XYZ of the mode's paper white x the D50 white,
+ *       so paper white is L* 100, a* 0, b* 0. A host that works in sRGB adapts
+ *       D50 to D65 with Bradford when it reads the values and does not
+ *       renormalise to the lightest entry. The preset palettes are already in
+ *       this convention; no bytes change.
+ *     - MINOR, additive: DisplayCalibrationHead.cal_flags bit3 =
+ *       OD_DRIVE_CAL_FLAG_ABS_WHITE (carved from the reserved bits 3-7): 6
+ *       bytes after the entries hold the paper white's ABSOLUTE CIELAB D50
+ *       (x100, signed), so a host can recover every entry's absolute colour
+ *       for a realistic preview. Not for quantising. A host that does not know
+ *       the bit ignores the 6 bytes and uses the palette as before.
  *
  *   2.12 (2026-12-01)  -- SEC2 names (firmware 3.x)
  *     - MINOR, additive: SecurityConfig.flags bit 6
@@ -439,8 +453,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       12u
-#define OD_STRUCTS_VERSION_STR         "2.12"
+#define OD_STRUCTS_VERSION_MINOR       13u
+#define OD_STRUCTS_VERSION_STR         "2.13"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -1501,10 +1515,23 @@ enum DriveTempPolicy {
 #define OD_PANEL_FLAG_BUSY_USABLE   (1u << 0) /* @doc "the BUSY line can be polled; else use busy_fixed_delay_ms blind waits." */
 #define OD_PANEL_FLAG_LUT_SUPPORTED (1u << 1) /* @doc "panel honours a custom waveform (display_lut slots are meaningful)." */
 
-/* DisplayCalibrationHead.cal_flags @bits DriveCalFlags (bits 3-7 reserved). */
+/* DisplayCalibrationHead.cal_flags @bits DriveCalFlags (bits 4-7 reserved). */
 #define OD_DRIVE_CAL_FLAG_MEASURED  (1u << 0) /* @doc "lab[] values were photometrically measured on THIS unit; 0 = borrowed/nominal placeholder." */
 #define OD_DRIVE_CAL_FLAG_CODES_3BIT (1u << 1) /* @doc "DisplayCalibrationEntry.codes packs 3-bit panel codes, pass p in bits [3p+2:3p], so a palette covers at most 5 passes; clear = 2-bit codes. Set for panels whose frame codes are 3 bits (BWGBRY, BWGBRY_SPLIT: 0 K, 1 W, 2 Y, 3 R, 5 B, 6 G; 4 and 7 leave the pixel unchanged, so a pass may use them to keep the previous pass's colour). A host that does not know this bit MUST NOT use the palette." @since 2.4 */
 #define OD_DRIVE_CAL_FLAG_CODES_4BIT (1u << 2) /* @doc "DisplayCalibrationEntry.codes packs 4-bit panel codes, pass p in bits [4p+3:4p], so a palette covers at most 4 passes. Set for GRAY16 frames (0 black .. 15 white). Never together with CODES_3BIT. A host that does not know this bit MUST NOT use the palette." @since 2.10 */
+#define OD_DRIVE_CAL_FLAG_ABS_WHITE  (1u << 3) /* @doc "the body ends with the paper white's ABSOLUTE CIELAB (OD_DRIVE_CAL_ABS_WHITE_LEN bytes after the last entry; see the display_calibration ABS WHITE tail). A host that does not know this bit ignores those bytes; the palette stays usable." @since 2.13 */
+
+/* display_calibration ABS WHITE tail (since 2.13): present when cal_flags has
+ * OD_DRIVE_CAL_FLAG_ABS_WHITE, at 4 + 8 * entry_count:
+ *   [0..1] lab_l  int16 LE, L* x100 }  the mode's paper white, ABSOLUTE CIELAB
+ *   [2..3] lab_a  int16 LE, a* x100 }  D50 / 2 degree: relative to the perfect
+ *   [4..5] lab_b  int16 LE, b* x100 }  diffuser, as the instrument read it
+ * The entries are relative to this white, so a host gets an entry's absolute
+ * XYZ as its media-relative XYZ x (this white's XYZ / the D50 white). Use it
+ * for a realistic preview ("how the panel looks next to a monitor"); quantise
+ * against the media-relative entries. With the measured bit clear it is the
+ * white of the unit the palette came from, not of this unit. */
+#define OD_DRIVE_CAL_ABS_WHITE_LEN   6u
 
 /** @struct DisplayModeHead  @packet 0xAE  @repeatable max=32  @since 1.6
  *  @doc "HEAD of a display_mode packet: one drive mode of one display. Body =
@@ -1597,15 +1624,27 @@ OD_STATIC_ASSERT(sizeof(struct DisplayLutHead) == 4, "DisplayLutHead wire size")
  *  mode -- a multi-pass mode, or (since 2.10) a single-pass mode whose frame
  *  codes have a measured appearance that replaces the host's built-in palette
  *  for that scheme. Body = this 4-byte head + entry_count repetitions of
- *  DisplayCalibrationEntry (8 B each). HOST-ONLY: the device skips this packet;
+ *  DisplayCalibrationEntry (8 B each) + (since 2.13, with
+ *  OD_DRIVE_CAL_FLAG_ABS_WHITE) the 6-byte ABS WHITE tail. HOST-ONLY: the
+ *  device skips this packet;
  *  it exists so a host image pipeline can quantise against real measured
  *  colour. Encoding and measurement live in ONE packet deliberately: a
  *  measurement whose codes are unknown cannot be reproduced, and codes with no
- *  measurement cannot be chosen between." */
+ *  measurement cannot be chosen between. COLOUR SPACE (since 2.13): CIELAB
+ *  under D50 with the 2 degree observer, MEDIA-RELATIVE: each entry's XYZ is
+ *  divided by the XYZ of the mode's paper white and multiplied by the D50
+ *  white, so paper white is L* 100, a* 0, b* 0 and a multi-pass state may
+ *  read above 100. This is how a reflective instrument reports D50 and how
+ *  every shipped palette is stored. A host that quantises in sRGB adapts each
+ *  entry from D50 to D65 with the Bradford transform when it reads the
+ *  packet (the D50 white maps to the D65 white, so paper white stays white).
+ *  The reference white is the paper white of the mode's stock refresh; it
+ *  need not be an entry, and a multi-pass state may be lighter than it, so a
+ *  host MUST NOT renormalise the palette to its lightest entry." */
 struct DisplayCalibrationHead {
     uint8_t  instance_number; /**< @doc "display instance." */
     uint8_t  mode_index;      /**< @doc "display_mode this palette belongs to." */
-    uint8_t  cal_flags;       /**< @bits DriveCalFlags @doc "bit0 = measured on this unit." */
+    uint8_t  cal_flags;       /**< @bits DriveCalFlags @doc "bit0 = measured on this unit; bit1/bit2 = code width; bit3 = ABS WHITE tail." */
     uint8_t  entry_count;     /**< @min 1 @max 32 @doc "number of DisplayCalibrationEntry records following (e.g. 17 for 16 greys + red)." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct DisplayCalibrationHead) == 4, "DisplayCalibrationHead wire size");
@@ -1617,9 +1656,9 @@ OD_STATIC_ASSERT(sizeof(struct DisplayCalibrationHead) == 4, "DisplayCalibration
  *  on BWRY glass)." */
 struct DisplayCalibrationEntry {
     uint16_t codes;           /**< @endian le @doc "packed panel codes, LSB-first: 2-bit codes with pass p in bits [2p+1:2p] (16 bits cover the 8-pass maximum), or, when cal_flags has OD_DRIVE_CAL_FLAG_CODES_3BIT, 3-bit codes with pass p in bits [3p+2:3p] (at most 5 passes; bit 15 zero), or, when cal_flags has OD_DRIVE_CAL_FLAG_CODES_4BIT (since 2.10), 4-bit codes with pass p in bits [4p+3:4p] (at most 4 passes)." */
-    uint16_t lab_l;           /**< @endian le @doc "CIELAB L* x100, SIGNED int16 two's complement." */
-    uint16_t lab_a;           /**< @endian le @doc "CIELAB a* x100, SIGNED int16 two's complement." */
-    uint16_t lab_b;           /**< @endian le @doc "CIELAB b* x100, SIGNED int16 two's complement." */
+    uint16_t lab_l;           /**< @endian le @doc "CIELAB L* x100 (D50, 2 degree, media-relative), SIGNED int16 two's complement." */
+    uint16_t lab_a;           /**< @endian le @doc "CIELAB a* x100 (D50, 2 degree, media-relative), SIGNED int16 two's complement." */
+    uint16_t lab_b;           /**< @endian le @doc "CIELAB b* x100 (D50, 2 degree, media-relative), SIGNED int16 two's complement." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct DisplayCalibrationEntry) == 8, "DisplayCalibrationEntry wire size");
 

@@ -66,9 +66,22 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.11)
+ *   Unreleased (since 2.12)
  *     - Add each payload-layout change here as it lands. On the next version bump,
  *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.12 (2026-12-01)  -- SEC2 names (firmware 3.x)
+ *     - MINOR, additive: SecurityConfig.flags bit 6
+ *       OD_SECURITY_FLAG_NO_RESET_PATTERN (the five-power-cycle factory reset
+ *       is off; clear = on, so existing configs keep it). Bit 7 stays reserved.
+ *     - MsdStatusBits bits 2 and 3 get their firmware 3.x names,
+ *       OD_MSD_STATUS_CLAIM_MODE and OD_MSD_STATUS_SESSION_REQUIRED (same
+ *       bits as CONNECTION_REQUESTED / ENCRYPTION_ENABLED, which keep their
+ *       2.x meaning on 2.x firmware). On 3.x, "waiting to be claimed" = bit 2
+ *       set and bit 3 clear. A host tells the lines apart by FIRMWARE_VERSION.
+ *     - OD_SEC27_AT_REST_SEC2: the value of SecurityConfig.reserved[0] on a
+ *       claimed 3.x device at rest. Documentation of an existing byte; the
+ *       struct layout is unchanged.
  *
  *   2.11 (2026-11-29)  -- pins held through deep sleep
  *     - MINOR, additive: SystemConfig.reserved[0..8] become sleep_hold_pins[8]
@@ -426,8 +439,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       11u
-#define OD_STRUCTS_VERSION_STR         "2.11"
+#define OD_STRUCTS_VERSION_MINOR       12u
+#define OD_STRUCTS_VERSION_STR         "2.12"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -1178,13 +1191,17 @@ OD_STATIC_ASSERT(sizeof(struct WifiConfig) == 160, "WifiConfig wire size");
  * 0x27  security_config
  * ----------------------------------------------------------------------- */
 
-/* SecurityConfig.flags @bits SecurityFlags (bits 6-7 reserved). */
+/* SecurityConfig.flags @bits SecurityFlags (bit 7 reserved). */
 #define OD_SECURITY_FLAG_REWRITE_ALLOWED    (1u << 0) /* @doc "allow unauthenticated config writes while encryption is enabled" */
 #define OD_SECURITY_FLAG_SHOW_KEY_ON_SCREEN (1u << 1) /* @doc "show the encryption key on screen (future feature)" */
 #define OD_SECURITY_FLAG_RESET_PIN_ENABLED  (1u << 2) /* @doc "reset pin enabled (must be set for the reset pin to work)" */
 #define OD_SECURITY_FLAG_RESET_PIN_POLARITY (1u << 3) /* @doc "reset-pin polarity: 0 = LOW triggers, 1 = HIGH triggers" */
 #define OD_SECURITY_FLAG_RESET_PIN_PULLUP   (1u << 4) /* @doc "enable pull-up on the reset pin" */
 #define OD_SECURITY_FLAG_RESET_PIN_PULLDOWN (1u << 5) /* @doc "enable pull-down on the reset pin" */
+#define OD_SECURITY_FLAG_NO_RESET_PATTERN   (1u << 6) /* @doc "firmware 3.x: the five-power-cycle factory reset is off on this device (clear = on). A LOCKED device ignores it." @since 2.12 */
+
+/* SecurityConfig.reserved[0] on a claimed firmware 3.x device at rest (SEC2). */
+#define OD_SEC27_AT_REST_SEC2               0x02u
 
 /** @struct SecurityConfig  @packet 0x27
  *  @doc "Application-layer encryption master key and reset-pin config. Singleton.
@@ -1929,6 +1946,8 @@ OD_STATIC_ASSERT(sizeof(struct ActionInfoResponse) == 8, "ActionInfoResponse wir
 #define OD_MSD_STATUS_CONNECTION_REQUESTED (1u << 2) /* @doc "device is requesting a connection" */
 #define OD_MSD_STATUS_ENCRYPTION_ENABLED   (1u << 3) /* @doc "application-layer encryption active (encryption_enabled and non-zero master key)" */
 #define OD_MSD_STATUS_RESERVED_3           (1u << 3) /* @deprecated @doc "legacy name for OD_MSD_STATUS_ENCRYPTION_ENABLED (same bit)" */
+#define OD_MSD_STATUS_CLAIM_MODE           (1u << 2) /* @doc "firmware 3.x name of bit 2: the device is in claim mode" @since 2.12 */
+#define OD_MSD_STATUS_SESSION_REQUIRED     (1u << 3) /* @doc "firmware 3.x name of bit 3: the device is claimed, gated commands need a SEC2 session" @since 2.12 */
 #define OD_MSD_STATUS_MAIN_LOOP_COUNTER_SHIFT 4u     /* @doc "bits 4-7: free-running main-loop nibble counter (liveness)" */
 #define OD_MSD_STATUS_MAIN_LOOP_COUNTER_MASK  0xF0u  /* @doc "mask for the bits 4-7 main-loop counter nibble" */
 

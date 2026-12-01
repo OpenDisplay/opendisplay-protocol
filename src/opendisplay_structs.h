@@ -2091,8 +2091,9 @@ enum WakeCause {
 
 /* MsdWakeInfo.next_sleep (SleepSpan): bit 15 picks the unit of bits 0-14.
  * Writers use seconds when the value fits in 15 bits (up to 32767 s, 9.1 h)
- * and minutes above that (up to 32767 min, 22.7 days; covers the 7-day
- * OD_DEEP_SLEEP_MAX_SECONDS). */
+ * and minutes, rounded up, above that (up to 32766 min, 22.7 days; covers
+ * the 7-day OD_DEEP_SLEEP_MAX_SECONDS). 32767 min is not used: with the unit
+ * bit it reads 0xFFFF, OD_SLEEP_SPAN_UNKNOWN. */
 #define OD_SLEEP_SPAN_UNIT_MINUTES       0x8000u  /* @doc "bit 15: bits 0-14 count minutes, not seconds" */
 #define OD_SLEEP_SPAN_VALUE_MASK         0x7FFFu  /* @doc "mask for the 15-bit count" */
 #define OD_SLEEP_SPAN_NO_TIMED_WAKE      0x0000u  /* @doc "the next sleep has no timed wake (button or power-on only)" */

@@ -60,7 +60,9 @@ the vendored copies are drop-in replacements.
 
 It is organized into numbered sections (command opcodes, response bytes, auth
 status, opcode-scoped NACK error namespaces, NFC, PIPE, size budgets, encryption
-envelope). Each opcode carries a uniform, line-anchored tag block so tooling and
+envelope, LAN, SEC2). SECTION 11 is **OpenDisplay, the standard**: the minimum
+every display and every client supports, the frame-layout rules, the rules for
+third-party firmware and the extension table. Each opcode carries a uniform, line-anchored tag block so tooling and
 agents can parse it:
 
 ```

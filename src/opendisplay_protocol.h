@@ -9,8 +9,8 @@
  *   image PIPE. A new engineer or an AI agent should be able to implement a
  *   fully-correct client from THIS FILE ALONE, without reading firmware.
  *
- *   OD_PROTOCOL_VERSION 2.2   (MAJOR.MINOR; see VERSIONING POLICY below)
- *   LAST CHANGED        2026-07-25
+ *   OD_PROTOCOL_VERSION 2.7   (MAJOR.MINOR; see VERSIONING POLICY below)
+ *   LAST CHANGED        2026-11-29
  *
  * --------------------------------------------------------------------------
  * VERSIONING POLICY
@@ -52,7 +52,122 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.2)
+ *   Unreleased (since 2.7)
+ *     - Add each further wire-spec change here as it lands. On the next version
+ *       bump, move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.7  (2026-11-29)  -- deep-sleep cycle
+ *     - MINOR: CMD_DEEP_SLEEP (0x0053) extended form. After the existing
+ *       [first:2 BE] the host may append [ver:1 = 0x01][flags:1][cycle:4 LE]
+ *       [first32:4 LE]: sleep `first` now, then wake every `cycle` seconds.
+ *       Flag bit0 PERSIST writes `cycle` into the stored
+ *       PowerOption.deep_sleep_time_seconds when it differs; without it the
+ *       cycle lives in RTC memory until a reset, a config write or the next
+ *       extended 0x0053. Old firmware already ignores bytes past the first
+ *       two, so it does the one-shot `first` and keeps its cycle. Unlike the
+ *       short forms, the extended form is ACKed before the device sleeps:
+ *       [0x00][0x53][status:1][cycle:4 LE] (OD_DEEP_SLEEP_CYCLE_*). A 2-byte
+ *       ACK or silence means the target did not understand the tail.
+ *       New NACK codes 0x03 BAD_ARGS and 0x04 PERSIST_FAILED; new constants
+ *       OD_DEEP_SLEEP_EXT_VERSION, OD_DEEP_SLEEP_FLAG_*, OD_DEEP_SLEEP_MIN/
+ *       MAX/PERSIST_MAX_SECONDS, OD_DEEP_SLEEP_EXT_LEN.
+ *
+ *   2.6  (2026-11-29)  -- drive-mode rectangles; the native-controller ask
+ *     - MINOR: CMD_DRIVE_WRITE_START (0x0085) flag bit4 RECT with
+ *       [x:2][y:2][w:2][h:2] LE after old_etag: the mode is drawn on that
+ *       rectangle only. Whether a mode takes one, and how, is the config's to
+ *       say: display_mode tail mode_flags AREA / FAST and rect_align
+ *       (opendisplay_structs.h 2.9). RECT requires a non-zero, matching ETAG
+ *       claim (BAD_ARGS without one) and is never substituted: temp_policy
+ *       SUBSTITUTE refuses TEMP_RANGE instead. Firmware from 2.5 on refuses
+ *       bit4 as reserved (BAD_ARGS), so a host can try it on any 2.5 device;
+ *       DRIVE_WRITE_FLAG_RESERVED is now bits 5-7 (0xE0).
+ *     - MINOR: OD_ERR_DRIVE_ETAG_MISMATCH on a MATCHING claim. A built-in
+ *       controller (display_controller 0xB3) whose FAST mode needs its record
+ *       of the glass, lost since (a power cut), refuses the write with 0x09 and
+ *       KEEPS the displayed etag: the host sends the frame the glass shows in
+ *       the mode whose lut_slot[0] is LOAD_STATE, claiming and re-naming the
+ *       same etag, then retries. A mismatching claim still clears the etag.
+ *     - ADDITIVE: CMD_READ_IDENT tail gains [board_len:1][board:board_len]
+ *       after escapes: the release board this image was built for, ASCII, as
+ *       in the release manifest's boards[].board (OD_IDENT_BOARD_MAX bytes at
+ *       most; 0 = unknown). Lets a host pick the update image when several
+ *       release boards share one chip. Read by length; no minor bump.
+ *     - Doc: CMD_DIRECT_WRITE_END: an upload ACK and REFRESH_SUCCESS do not
+ *       prove a panel is attached or that anything was drawn.
+ *
+ *   2.5  (2026-11-25)  -- drive-write etag (host-side priors)
+ *     - MINOR: CMD_DRIVE_WRITE_START (0x0085) flag bit3 ETAG with a 4-byte
+ *       old_etag (BE) after the header. A non-zero old_etag that is not the
+ *       displayed etag is refused with OD_ERR_DRIVE_ETAG_MISMATCH 0x09 before
+ *       any panel I/O (and the displayed etag is cleared). An accepted drive
+ *       write clears the displayed etag; 0x0072 END's optional new_etag sets
+ *       it once the refresh completes, as for 0x0070. Lets a host that sends
+ *       only changed pixels (hold codes, opendisplay_structs.h 0xAE tail)
+ *       prove the panel still shows its prior frame: a reboot, a boot or
+ *       claim screen, an image-store draw or another host's write all leave
+ *       etag 0. A host sends bit3 only to proto_minor >= 5 (CMD_READ_IDENT);
+ *       older firmware does not check flags and would take the etag for data.
+ *       Every target with OD_CAP_DRIVE_WRITE keeps a displayed etag now
+ *       (OD_CAP_DISPLAYED_ETAG), not only those with OD_CAP_PARTIAL.
+ *     - Doc: 0x0085 @flags names bit2 INLINE_LUT (rsv = inline table length).
+ *     - (rolled in from "Unreleased (since 2.4)":)
+ *     - Firmware 3.0 (Firmware_Unified, decided 2026-11-11): CMD_READ_IDENT tail (flags, limits, escapes)
+ *       and one fw_target per MCU family (0x05 nRF52840); upload START NACK
+ *       data bytes 0x08 NEEDS_MIGRATION and 0x09 PANEL_BUSY (section 4h);
+ *       OD_ERR_DRIVE_PANEL_BUSY 0x08 (4e); CONFIG_WRITE NACK byte (4g);
+ *       CMD_ACTION_INFO reply 10 bytes; CMD_POWER_OFF also cuts the MOSFET
+ *       latch (no wire change).
+ *
+ *   2.4  (2026-11-06)  -- image store + action table (Firmware_Unified BG22)
+ *     - MINOR: seven new opcodes in the free 0x0047..0x004F gap, landed from
+ *       Firmware_Unified's efr32bg22-slc target where they shipped first as
+ *       target-local experimental values (shared/core/od_dispatch_ops.h):
+ *         0x0047 CMD_FLASH_INFO     store geometry (mounted/slots/stride/size)
+ *         0x0048 CMD_FLASH_LIST     per-slot [index][state][crc32]
+ *         0x0049 CMD_FLASH_ERASE    one slot, or all (FLASH_ERASE_ALL 0xFF)
+ *         0x004A CMD_FLASH_PRELOAD  divert the NEXT 0x0070 upload into a slot
+ *         0x004B CMD_FLASH_DISPLAY  queue a stored slot for display
+ *         0x004C CMD_ACTION_INFO    0xB2 action-table load/fire statistics
+ *         0x004D CMD_ACTION_FIRE    fire the HOST trigger
+ *       plus RESP_ echoes 0x47..0x4D, FLASH_ERASE_ALL and OD_FLASH_MAX_SLOTS.
+ *       Ordinary session-gated commands with bare NACKs (no error namespace).
+ *       @collision notes on 0x0049 (ERASE_ALL ACK) and 0x004D (host_id
+ *       0xFE/0xFF) vs the gate's 3-byte [00][cmd][FE|FF] frames.
+ *       Payload layouts (FlashInfoResponse, FlashSlotRecord, ActionInfoResponse)
+ *       and the 0xB2 action-table packet live in opendisplay_structs.h 2.3.
+ *       Specified with the STANDARD status bytes (0x00 ACK / 0xFF NACK); the
+ *       shipping BG22 handlers use 0x01/0x00 and are flagged @conformance in
+ *       the family banner as a firmware defect.
+ *     - Doc-only: FIRMWARE TARGET LEGEND gains "Unified" (Firmware_Unified).
+ *
+ *   2.3  (2026-11-03)  -- config-driven display driver (DRIVER_MIGRATION.md Rev 2)
+ *     - CMD_DRIVE_WRITE_START (0x0085): full-frame write naming a config-declared
+ *       drive mode at START; multi-pass is one transfer (one zlib stream across
+ *       all frames). ACK is [mode][passes][temp_c] where `mode` is the mode
+ *       ACTUALLY RUN (the device enforces the mode's temp_policy and may
+ *       substitute) and temp_c is the device's best temperature estimate
+ *       (int8, 0x7F = unknown). New opcode-scoped error namespace
+ *       OD_ERR_DRIVE_* (SECTION 4e), including 0x06 TEMP_RANGE (policy=reject)
+ *       and 0x07 SEQ_UNSUPPORTED (sequence contains an escape this target does
+ *       not implement; refused before touching the panel). Silabs-first.
+ *     - CMD_SPI_RAW (0x0084): debug/bring-up escape hatch driving the panel SPI
+ *       bus directly (session-oriented OPEN/CMD/DATA/DATA_NOACK/BUSY/RESET/
+ *       CLOSE sub-opcodes, OD_ERR_SPI_RAW_* namespace, SECTION 4f). Folded back
+ *       from the Firmware_Silabs vendored copy where it shipped first -- parity
+ *       restore, Silabs-only.
+ *     - CMD_READ_IDENT (0x0046): plaintext device-identification read so a host
+ *       can pick the right panel database entry for a device it has never seen
+ *       (per-display panel_ic_type/geometry/color_scheme). Plaintext like 0x43/
+ *       0x44: identity is needed before a host can know WHAT it is pairing
+ *       with, and it carries no secrets. (The driver-migration review proposed
+ *       "0x0043"; that opcode is CMD_FIRMWARE_VERSION, so 0x0046 -- the next
+ *       free slot in the plaintext info family -- is assigned instead.)
+ *     - RESP_ echo bytes for the three opcodes (0x46/0x84/0x85).
+ *     - Companion payload layouts (drive-mode/lut/calibration/panel config
+ *       packets 0xAE-0xB1, the 0x80+ length-prefixed packet format, drive
+ *       sequence escapes) live in opendisplay_structs.h 2.2.
+ *     (entries below accrued under "Unreleased (since 2.2)" and roll into 2.3:)
  *     - LAN framing: cap the WIRE frame ([len:2 LE] prefix + payload) at a new
  *       constant OD_LAN_MAX_FRAME (4096); OD_LAN_MAX_PAYLOAD is now DERIVED as
  *       OD_LAN_MAX_FRAME - 2 = 4094 (was a standalone 4096, which made the max
@@ -76,8 +191,6 @@
  *       bytes (shaLen = ASCII SHA byte count 0..40; missing patch => 0), matching
  *       what shipped firmware already emits. Backported from Firmware's vendored
  *       copy. No wire change, no version bump.
- *     - Add each further wire-spec change here as it lands. On the next version
- *       bump, move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
  *
  *   2.2  (2026-07-22)
  *     - MINOR: new SECTION 9 -- NETWORK TRANSPORT (LAN). Documents the WiFi/LAN
@@ -241,6 +354,11 @@
  *   NRF52811   : Firmware_NRF (nRF52811, minimal). Config r/w/chunk (NO 0x0045),
  *                direct-write, LED_ACTIVATE (NO LED_STOP), reboot, fw-ver, MSD,
  *                auth, DFU, deep-sleep. NO NFC / PIPE / partial / buzzer.
+ *   Unified    : Firmware_Unified, the one-repo replacement for the four
+ *                above (targets esp32-idf / nordic-zephyr / efr32bg22-slc).
+ *                Listed only where it implements something the four do not;
+ *                the per-target build capability is named on the @targets
+ *                line (e.g. "Unified (efr32bg22-slc, OD_CAP_IMGSTORE)").
  *
  * --------------------------------------------------------------------------
  * TAG CONVENTION (every opcode block below is uniform + line-anchored so that
@@ -263,8 +381,8 @@
  * when to bump which number. This marker describes the spec and is NOT sent on
  * the wire (the negotiated 0x0080 PIPE_VERSION is a separate field). */
 #define OD_PROTOCOL_VERSION_MAJOR      2u
-#define OD_PROTOCOL_VERSION_MINOR      2u
-#define OD_PROTOCOL_VERSION_STR        "2.2"
+#define OD_PROTOCOL_VERSION_MINOR      7u
+#define OD_PROTOCOL_VERSION_STR        "2.7"
 
 /* ==========================================================================
  * SECTION 1 -- COMMAND OPCODES (16-bit, big-endian on the wire)
@@ -315,7 +433,9 @@
  *                 single-frame path and NACK the following 0x42 chunks.
  *              -> remaining bytes follow as CMD_CONFIG_CHUNK (0x0042) frames.
  * @response: [0x00][0x41] on accept (or after last chunk); [0xFF][0x41] on error.
- * @errors:   NACK on malformed TLV, size overflow, or bad chunk sequencing.
+ * @errors:   NACK on malformed TLV, size overflow, or bad chunk sequencing:
+ *            [0xFF][0x41][err][0x00], err = OD_ERR_CONFIG_WRITE_* (SECTION 4g);
+ *            0x01 BUSY while a display pass reads the stored config.
  * @state:    session required when security enabled. Device computes
  *            expectedChunks = ceil(total / 200).
  * @limits:   CONFIG_CHUNK_SIZE 200; first chunk payload CONFIG_CHUNK_SIZE_WITH_PREFIX 202.
@@ -375,6 +495,291 @@
 #define CMD_CONFIG_CLEAR               0x0045u
 
 /* --------------------------------------------------------------------------
+ * @opcode: 0x0046   @name: CMD_READ_IDENT   @dir: host->device
+ * @request:  [0x00][0x46]  (no payload)
+ * @response: [0x00][0x46][proto_minor:1][fw_target:1][display_count:1]
+ *            then display_count repetitions of the 7-byte per-display record:
+ *              [panel_ic_type:2 LE][pixel_width:2 LE][pixel_height:2 LE][color_scheme:1]
+ *            proto_minor = OD_PROTOCOL_VERSION_MINOR of the running firmware;
+ *            fw_target   = OD_IDENT_TARGET_* (which firmware family answers);
+ *            the per-display fields carry the SAME values/enums as the
+ *            DisplayConfig (0x20) fields of the same names
+ *            (opendisplay_structs.h). display_count = 0 is valid: the device
+ *            is reachable but has no display configured (e.g. straight after
+ *            an OTA onto the config-driven driver, before drive data is
+ *            written).
+ * @errors:   [0xFF][0x46] only on internal read failure; an EMPTY config is
+ *            NOT an error (see display_count = 0 above).
+ * @state:    PLAINTEXT, like 0x43/0x50 (and 0x44 on Silabs): identity is
+ *            needed precisely when the host does not yet know what it is
+ *            talking to, and it carries no secrets. Never auth-gated.
+ * @purpose:  lets a host pick the right panel-database (panels.yaml) entry for
+ *            a device it has never seen. Sources differ by target: Silabs
+ *            answers from its stored config (0x20); targets with factory
+ *            provisioning (e.g. Solum tags, UICR CUSTOMER data on nRF) answer
+ *            from factory data, which is the actual point -- those devices
+ *            know their panel before any config is ever written.
+ *            3.0 TAIL (after the records; a reader that stops at
+ *            5 + count*7 ignores it, and a 2.x device simply ends there):
+ *              [flags:1][max_config:2 LE][max_seq_steps:2 LE][escapes:1]
+ *            flags   = OD_IDENT_FLAG_* below;
+ *            max_config    = largest config CONFIG_WRITE accepts, in bytes
+ *                            (min of the stored-config cap and the chunked
+ *                            transfer ceiling MAX_CONFIG_CHUNKS*CONFIG_CHUNK_SIZE);
+ *            max_seq_steps = most steps one drive sequence may have;
+ *            escapes = OD_IDENT_ESC_* drive-sequence escapes compiled in
+ *                      beyond the base set.
+ *            then (2.6):
+ *              [board_len:1][board:board_len]
+ *            board = the release board this image was built for, ASCII
+ *                    [a-z0-9_-], exactly the release manifest's boards[].board
+ *                    (e.g. "s3-n32r8-extuart", "xiao_nrf52840", "bg22"). A
+ *                    debug build reports the release board of the same
+ *                    hardware. board_len 0 = not a release board (DIY build);
+ *                    board_len <= OD_IDENT_BOARD_MAX. Absent on older 3.0
+ *                    firmware: a reply ending after escapes means unknown.
+ *            Further bytes may follow in later versions: read by length.
+ * @limits:   max 4 displays -> response <= 5 + 4*7 + 6 + 1 + 32 = 72 bytes;
+ *            fits one frame.
+ * @targets:  every 3.0 target (Firmware_Unified); Silabs 2.3+
+ * @since:    2.3 (DRIVER_MIGRATION.md Rev 2, review point R8); tail 3.0
+ * -------------------------------------------------------------------------- */
+#define CMD_READ_IDENT                 0x0046u
+
+/* CMD_READ_IDENT fw_target values (response byte 3): one per MCU family. */
+#define OD_IDENT_TARGET_ESP32          0x01u
+#define OD_IDENT_TARGET_FIRMWARE       OD_IDENT_TARGET_ESP32   /* 2.x name ("Firmware" repo) */
+#define OD_IDENT_TARGET_NRF54          0x02u
+#define OD_IDENT_TARGET_SILABS         0x03u   /* EFR32BG22 */
+#define OD_IDENT_TARGET_NRF52811       0x04u
+#define OD_IDENT_TARGET_NRF52840       0x05u   /* @since 3.0; 2.x nRF52840 builds answered 0x01 */
+
+/* CMD_READ_IDENT tail: flags byte. */
+#define OD_IDENT_FLAG_CONFIG_DRIVEN    0x01u   /* panels are driven from drive packets 0xAE-0xB1 */
+#define OD_IDENT_FLAG_NEEDS_MIGRATION  0x02u   /* a configured display cannot be drawn: no drive
+                                                * packets, or mode 0 breaks the mode-0 rule */
+#define OD_IDENT_FLAG_BUILTIN_DRIVER   0x04u   /* a display is driven by a native controller
+                                                * driver selected by config packet 0xB3 */
+
+/* CMD_READ_IDENT tail: longest board name after board_len. */
+#define OD_IDENT_BOARD_MAX             32u
+
+/* CMD_READ_IDENT tail: escapes byte. */
+#define OD_IDENT_ESC_WINDOW            0x01u   /* drive-sequence escape 0x0C WINDOW */
+#define OD_IDENT_ESC_FILL              0x02u   /* drive-sequence escape 0x0D FILL */
+
+/* --------------------------------------------------------------------------
+ * IMAGE STORE + ACTION FAMILY  (0x0047 .. 0x004D)            @since 2.4
+ *
+ * Seven opcodes over two device-local subsystems that ship together:
+ *   - an IMAGE STORE: fixed slots of panel-ready frames in external SPI NOR,
+ *     so an image can be uploaded once and shown later -- by command
+ *     (0x004B) or by an action -- with no host connected;
+ *   - an ACTION TABLE: config packet 0xB2 (ActionEntryHead/ActionStep in
+ *     opendisplay_structs.h), trigger -> effect sequences the device runs
+ *     locally. 0x004C/0x004D observe and exercise it.
+ * Rules shared by all seven:
+ *   - FRAMING is the ordinary [status][echo][data...], status RESP_ACK (0x00)
+ *     or RESP_NACK (0xFF). There is NO error-code namespace: every NACK is the
+ *     bare frame listed in its block, and the device reports no reason.
+ *   - GATING is the ordinary session gate: with encryption enabled an
+ *     unauthenticated caller gets RESP_AUTH_REQUIRED. None is plaintext-exempt.
+ *   - A target without the store does not route these opcodes; they get that
+ *     target's unknown-opcode treatment (on Firmware_Unified: NO reply at all,
+ *     not a NACK). Hosts must time out rather than wait forever.
+ *   - Slot indices are 0-based and < slot_count from 0x0047.
+ *   - DIGEST = CRC-32/ISO-HDLC (zlib.crc32: reflected poly 0xEDB88320, init
+ *     and xorout 0xFFFFFFFF) over the slot's stored payload: the UNCOMPRESSED
+ *     panel-ready frame (the device stores after inflating), so a host can
+ *     predict it before uploading.
+ * @conformance: the only implementation (Firmware_Unified efr32bg22-slc,
+ *   targets/efr32bg22-slc/od_cmd_flash.c, at eb512a2) sends status 0x01 for
+ *   ACK and 0x00 for NACK on all seven -- the INVERSE of this framing. That is
+ *   a firmware defect, not the contract: a host following this file sees an
+ *   unknown status (0x01) on success and would read 0x00-NACKs as ACKs.
+ * -------------------------------------------------------------------------- */
+
+/* --------------------------------------------------------------------------
+ * @opcode: 0x0047   @name: CMD_FLASH_INFO   @dir: host->device
+ * @request:  [0x00][0x47]  (no payload; extra bytes ignored)
+ * @response: [0x00][0x47][mounted:1][slot_count:1][slot_stride:4 LE][capacity:4 LE]
+ *            (12 bytes; data layout = FlashInfoResponse, opendisplay_structs.h)
+ *              mounted     = 1 when the store is usable, 0 otherwise (no
+ *                            flash fitted / probe failed / payload does not fit).
+ *              slot_count  = number of slots (<= OD_FLASH_MAX_SLOTS).
+ *              slot_stride = bytes per slot, a whole number of 4 KiB sectors;
+ *                            includes a 32-byte slot header, so the largest
+ *                            storable frame is slot_stride - 32.
+ *              capacity    = flash part size in bytes.
+ *            When mounted = 0 the other three fields are NOT meaningful (they
+ *            may hold partial probe results) and every other store opcode
+ *            fails.
+ * @errors:   none -- always ACKs, including with no flash fitted.
+ * @state:    the store is sized for the CURRENT display geometry. A config that
+ *            changes the panel (width/height/colour scheme) reformats it at the
+ *            next mount, dropping every slot.
+ * @targets:  Unified (efr32bg22-slc, built with OD_CAP_IMGSTORE)
+ *            (NOT Firmware, NOT NRF54, NOT Silabs, NOT NRF52811)
+ * @since:    2.4
+ * -------------------------------------------------------------------------- */
+#define CMD_FLASH_INFO                 0x0047u
+
+/* --------------------------------------------------------------------------
+ * @opcode: 0x0048   @name: CMD_FLASH_LIST   @dir: host->device
+ * @request:  [0x00][0x48]  (no payload)
+ * @response: [0x00][0x48][count:1] then count x 6-byte FlashSlotRecord:
+ *              [index:1][state:1][digest:4 LE]
+ *            Records are slots 0..count-1 in order. count == slot_count unless
+ *            a flash read failed mid-walk, which TRUNCATES the list -- do not
+ *            assume the two are equal. <= 3 + 32*6 = 195 bytes: one frame.
+ *              state  = FlashSlotState (opendisplay_structs.h): 0xFF FREE,
+ *                       0xFE WRITING (torn/aborted write, reusable as free),
+ *                       0xFC VALID, 0x00 BAD. Any other value: not displayable.
+ *              digest = see DIGEST in the family banner; meaningful ONLY for
+ *                       VALID. A FREE slot reports 0x00000000, a WRITING slot
+ *                       0xFFFFFFFF.
+ * @errors:   [0xFF][0x48] when the store is not mounted.
+ * @targets:  Unified (efr32bg22-slc, OD_CAP_IMGSTORE)
+ * @since:    2.4
+ * -------------------------------------------------------------------------- */
+#define CMD_FLASH_LIST                 0x0048u
+
+/* --------------------------------------------------------------------------
+ * @opcode: 0x0049   @name: CMD_FLASH_ERASE   @dir: host->device
+ * @request:  [0x00][0x49][index:1]   index = FLASH_ERASE_ALL (0xFF) erases
+ *            every slot.
+ * @response: [0x00][0x49][index:1]
+ * @errors:   [0xFF][0x49][index:1]  store not mounted, index >= slot_count,
+ *                                   a store write (PRELOAD upload) in progress,
+ *                                   or a flash erase failure.
+ *            [0xFF][0x49]           empty payload.
+ * @timing:   BLOCKING inside the handler: one 4 KiB sector erase (tens of ms)
+ *            per slot_stride/4096 sectors, per slot. FLASH_ERASE_ALL on a full
+ *            part takes seconds; size the ACK timeout for it. An ERASE_ALL that
+ *            fails part-way leaves the earlier slots erased.
+ * @collision: the ERASE_ALL ACK [0x00][0x49][0xFF] is byte-identical to the
+ *            session gate's plaintext refusal frame [0x00][cmd_lo][0xFF]
+ *            (decrypt / integrity failure). Inside a live session the real ACK
+ *            arrives ENCRYPTED, so a plaintext 3-byte [00][49][FF] is the gate
+ *            refusal; with no session it is the ACK. A host that cannot tell
+ *            which applies should confirm with CMD_FLASH_LIST.
+ * @targets:  Unified (efr32bg22-slc, OD_CAP_IMGSTORE)
+ * @since:    2.4
+ * -------------------------------------------------------------------------- */
+#define CMD_FLASH_ERASE                0x0049u
+
+/* CMD_FLASH_ERASE index sentinel (request byte 2). */
+#define FLASH_ERASE_ALL                0xFFu
+
+/* Image-store slot ceiling: slot_count never exceeds this, which is what keeps
+ * a CMD_FLASH_LIST response inside one frame (3 + 32*6 = 195 bytes). */
+#define OD_FLASH_MAX_SLOTS             32u
+
+/* --------------------------------------------------------------------------
+ * @opcode: 0x004A   @name: CMD_FLASH_PRELOAD   @dir: host->device
+ * @request:  [0x00][0x4A][slot:1]
+ * @response: [0x00][0x4A][slot:1]   the slot is ARMED (nothing written yet).
+ * @errors:   [0xFF][0x4A]  empty payload, store not mounted, or
+ *                          slot >= slot_count.
+ * @state:    ARMS a one-shot divert: the NEXT CMD_DIRECT_WRITE_START (0x0070)
+ *            full-frame upload is written to `slot` INSTEAD of the panel. The
+ *            panel is never powered or refreshed. The upload is an ordinary
+ *            direct write in every other respect (0x0071 DATA, 0x0072 END,
+ *            compression allowed -- the INFLATED frame is stored).
+ *              - The slot is erased at that START, so its old content is gone
+ *                even if the upload then fails.
+ *              - The END's completion notification reports the STORE:
+ *                RESP_DIRECT_WRITE_REFRESH_SUCCESS (0x73) = slot committed
+ *                VALID; RESP_DIRECT_WRITE_REFRESH_TIMEOUT (0x74) = it did not
+ *                (e.g. fewer bytes than declared; the slot is left WRITING).
+ *              - The arm is consumed by that START and cleared by any transfer
+ *                abort, including a disconnect. A second PRELOAD re-arms (last
+ *                one wins).
+ *              - It applies ONLY to 0x0070. CMD_DRIVE_WRITE_START (0x0085) and
+ *                partial writes are displayed normally and do NOT consume it.
+ *            The slot records the configured panel width/height/colour scheme,
+ *            which 0x004B later checks.
+ * @targets:  Unified (efr32bg22-slc, OD_CAP_IMGSTORE)
+ * @since:    2.4
+ * -------------------------------------------------------------------------- */
+#define CMD_FLASH_PRELOAD              0x004Au
+
+/* --------------------------------------------------------------------------
+ * @opcode: 0x004B   @name: CMD_FLASH_DISPLAY   @dir: host->device
+ * @request:  [0x00][0x4B][slot:1]
+ * @response: [0x00][0x4B][slot:1]   ACCEPTED and queued -- sent BEFORE the
+ *            refresh starts. A full refresh (10-20 s and more) runs afterwards
+ *            from the device's main loop. NO completion notification follows,
+ *            and a failure during that refresh is not reported.
+ * @errors:   [0xFF][0x4B][slot:1]  slot not VALID; slot recorded for a
+ *                                  different width/height/colour scheme than
+ *                                  the configured display; no display
+ *                                  configured; or a transfer is in progress.
+ *            [0xFF][0x4B]          empty payload.
+ * @state:    one pending display at a time: a second request before the queued
+ *            one starts replaces it. The display effect of an action (0xB2
+ *            OD_ACTION_EFF_DISPLAY_SLOT) goes through the same queue.
+ * @targets:  Unified (efr32bg22-slc, OD_CAP_IMGSTORE)
+ * @since:    2.4
+ * -------------------------------------------------------------------------- */
+#define CMD_FLASH_DISPLAY              0x004Bu
+
+/* --------------------------------------------------------------------------
+ * @opcode: 0x004C   @name: CMD_ACTION_INFO   @dir: host->device
+ * @request:  [0x00][0x4C]  (no payload)
+ * @response: [0x00][0x4C][entries:1][active:1][inactive:1][rejected:1]
+ *                        [last_trigger:1][fire_count:1][last_temp_c:1][tables:1]
+ *            (10 bytes; data layout = ActionInfoResponse, opendisplay_structs.h;
+ *            2.4 firmware sent 9, without `tables`)
+ *              entries      = structurally valid entries loaded from the table.
+ *              active       = entries this build can run.
+ *              inactive     = valid entries with a trigger or effect this build
+ *                             does not know or cannot perform. active +
+ *                             inactive == entries.
+ *              rejected     = malformed entries skipped. A malformed entry
+ *                             drops only itself; the walk continues.
+ *              last_trigger = ActionTrigger that last started a sequence
+ *                             (0 = none since boot / the last config write).
+ *              fire_count   = sequences started, mod 256.
+ *              last_temp_c  = latest temperature sample, int8 degrees C (0
+ *                             before the first sample).
+ *              tables       = number of 0xB2 packets in the config; only the
+ *                             first runs.
+ *            All counters reset on boot and on every config write.
+ * @errors:   none -- always ACKs (all zero with no table).
+ * @state:    describes the FIRST 0xB2 packet only. A config carrying two runs
+ *            the first and counts both in `tables` (see 0xB2 rule 1 in
+ *            opendisplay_structs.h). Trigger entries for BUTTON_LONG count as
+ *            inactive; temperature triggers fire on the edge and re-arm 3 C
+ *            past it.
+ * @targets:  Unified (efr32bg22-slc, OD_CAP_IMGSTORE)
+ * @since:    2.4
+ * -------------------------------------------------------------------------- */
+#define CMD_ACTION_INFO                0x004Cu
+
+/* --------------------------------------------------------------------------
+ * @opcode: 0x004D   @name: CMD_ACTION_FIRE   @dir: host->device
+ * @request:  [0x00][0x4D][host_id:1]   host_id optional; absent = 0.
+ * @response: [0x00][0x4D][host_id:1]
+ * @errors:   none -- always ACKs.
+ * @state:    RECORDS an OD_ACTION_TRIG_HOST event with arg = host_id; the
+ *            action runner picks it up on its next service pass and starts the
+ *            first ENABLED HOST entry whose trigger_arg is 0 ("any") or equals
+ *            host_id. The ACK therefore means "recorded", NOT "matched" or
+ *            "ran" -- confirm with 0x004C (fire_count / last_trigger). The
+ *            event is DROPPED if a sequence is already running, and a second
+ *            FIRE before the service pass replaces the first. host_id is one
+ *            byte, so a HOST entry with trigger_arg > 0x00FF can never fire.
+ * @collision: hosts SHOULD use host_id 0x00..0xFD. The ACKs for 0xFE / 0xFF,
+ *            [0x00][0x4D][0xFE|0xFF], are byte-identical to the session gate's
+ *            plaintext auth-required / refusal frames [0x00][cmd_lo][0xFE|0xFF].
+ * @purpose:  exercise a table without the physical event it is written for.
+ * @targets:  Unified (efr32bg22-slc, OD_CAP_IMGSTORE)
+ * @since:    2.4
+ * -------------------------------------------------------------------------- */
+#define CMD_ACTION_FIRE                0x004Du
+
+/* --------------------------------------------------------------------------
  * @opcode: 0x0050   @name: CMD_AUTHENTICATE   @dir: host->device
  * @request:  STEP 1 (request challenge):  [0x00][0x50][0x00]
  *            STEP 2 (prove key):          [0x00][0x50][client_nonce:16][mac:16]
@@ -420,16 +825,17 @@
  *              [0xFF][0x52][0x00][0x00]  no power latch on this target.
  *              [0xFE][0x52]              auth required (no live session).
  * @errors:   NACK data[0] scoped to opcode 0x52 (OD_ERR_POWER_OFF_*, see
- *            SECTION 4d): 0x00 UNSUPPORTED (no D-FF latch). A target that
+ *            SECTION 4d): 0x00 UNSUPPORTED (no power latch). A target that
  *            refuses 0x52 may still accept 0x53 deep sleep -- do not conflate
  *            "power-off unsupported" with "cannot sleep".
  * @state:    session required when security enabled. Cuts the power rail via
- *            the D-FF latch; the device wakes ONLY on a physical button press
- *            (fresh cold boot). No timer, no wake interval -- power-off is
- *            absolute.
+ *            the D-FF latch, or (3.0) the MOSFET latch by driving pwr_pin_2
+ *            low; the device wakes ONLY on a physical button press (fresh cold
+ *            boot). No timer, no wake interval -- power-off is absolute. On USB
+ *            a MOSFET-latch board stays powered and parks in deep sleep.
  * @limits:   trailing payload reserved/ignored.
- * @targets:  Firmware (ESP32, D-FF power-latch HW ONLY). All other targets
- *            (non-latch/mains ESP32, Silabs, nRF) NACK [0xFF][0x52][0x00].
+ * @targets:  Firmware (ESP32 with a D-FF or MOSFET power latch). All other
+ *            targets (non-latch/mains ESP32, Silabs, nRF) NACK [0xFF][0x52][0x00].
  * @since:    new in 2.1 -- splits the hard rail-cut out of CMD_DEEP_SLEEP so
  *            latch HW gets timed-wake sleep via 0x0053 and an explicit,
  *            capability-gated hard-off via 0x0052.
@@ -453,31 +859,87 @@
  *                configured deep_sleep_time_seconds); NOT an error.
  *              - len == 1 is malformed -> logged, treated as no override
  *                (not rejected). Bytes beyond the 2 seconds bytes are ignored
- *                (forward compatibility).
- * @response: FIRE-AND-FORGET. ACK/NACK are OPTIONAL / best-effort; a sender
- *            MUST NOT expect, block on, or infer success/failure from any
- *            frame. The SUCCESS path emits NO frame: the device enters deep
+ *                by firmware older than 2.7 (forward compatibility).
+ *            EXTENDED (2.7), payload length >= OD_DEEP_SLEEP_EXT_LEN (12):
+ *            [0x00][0x53][first:2 BE][ver:1][flags:1][cycle:4 LE][first32:4 LE]
+ *              - first   = min(first32, 65535) when first32 != 0, so a pre-2.7
+ *                          device (which reads only these two bytes) still
+ *                          sleeps the right length, capped at 18.2 h.
+ *              - ver     = OD_DEEP_SLEEP_EXT_VERSION (0x01). Any other value:
+ *                          the tail is ignored and the request is the short
+ *                          one-shot form above.
+ *              - flags   bit0 OD_DEEP_SLEEP_FLAG_PERSIST; bits 1-7 RESERVED,
+ *                          must be 0 (non-zero -> NACK 0x03). Bit1 is held
+ *                          for a future "first32 is a unix time".
+ *              - cycle   seconds between every wake AFTER the first one.
+ *                          0 = keep the current cycle. Otherwise
+ *                          OD_DEEP_SLEEP_MIN_SECONDS..OD_DEEP_SLEEP_MAX_SECONDS
+ *                          (60 s .. 7 days); with PERSIST at most
+ *                          OD_DEEP_SLEEP_PERSIST_MAX_SECONDS (65535, the
+ *                          width of the stored field) and never 0.
+ *              - first32 seconds until the first wake. 0 = use `first`; when
+ *                          both are 0 the first sleep is one cycle long.
+ *                          Same 60 s .. 7 days range. Out-of-range values in
+ *                          the extended form are REFUSED (NACK 0x03), not
+ *                          clamped as the short form's 60 s floor is.
+ *            Without PERSIST the cycle is held in RTC memory: it survives deep
+ *            sleep and is dropped by a reset, a power-off wake (RTC power-off
+ *            boards), a config write (0x0040/0x0041) or the next extended
+ *            0x0053. With PERSIST, a cycle that differs from the stored
+ *            deep_sleep_time_seconds is written to it (the stored config
+ *            record is rewritten, as by a config write), so a later config
+ *            read returns it; an equal cycle writes nothing.
+ * @response: SHORT FORMS: FIRE-AND-FORGET. ACK/NACK are OPTIONAL / best-effort;
+ *            a sender MUST NOT expect, block on, or infer success/failure from
+ *            any frame. The SUCCESS path emits NO frame: the device enters deep
  *            sleep and BLE drops -- treat disconnect/silence as "delivered".
+ *            EXTENDED FORM (2.7): the device ACKs BEFORE it sleeps, then drops:
+ *              [0x00][0x53][status:1][cycle:4 LE]
+ *                status = OD_DEEP_SLEEP_CYCLE_RTC (0x00, held in RTC memory),
+ *                         OD_DEEP_SLEEP_CYCLE_PERSISTED (0x01, written), or
+ *                         OD_DEEP_SLEEP_CYCLE_UNCHANGED (0x02, PERSIST asked,
+ *                         stored value already equal, nothing written);
+ *                cycle  = the cycle now in force.
+ *            The ACK is flushed with a bounded wait; on a slow link it can
+ *            still be lost. A host that needs certainty reads the config
+ *            (PERSIST) or watches the next wake. A 2-byte [0x00][0x53] ACK, or
+ *            silence, means the target did not understand the tail (Silabs;
+ *            firmware before 2.7) and treated the request as a short form.
  *              [0xFF][0x53][0x01][0x00]  deep sleep disabled in config.
  *              [0xFF][0x53][0x02][0x00]  mains-powered; refuses to sleep.
+ *              [0xFF][0x53][0x03][0x00]  extended form: bad arguments.
+ *              [0xFF][0x53][0x04][0x00]  extended form: PERSIST write failed.
  *              [0xFF][0x53][0x00][0x00]  unsupported target (nRF; may instead
  *                                        stay silent and log).
  *              [0xFE][0x53]              auth required (no live session).
  * @errors:   NACK data[0] scoped to opcode 0x53 (OD_ERR_DEEP_SLEEP_*, see
  *            SECTION 4c): 0x00 UNSUPPORTED, 0x01 DISABLED
  *            (deep_sleep_time_seconds == 0), 0x02 NOT_BATTERY (power_mode
- *            != 1). CRITICAL client rule: 0x01/0x02 mean "rejected -- device
- *            still AWAKE and reachable"; ONLY 0x00 means the target lacks deep
- *            sleep. Never conflate them.
- * @state:    session required when security enabled. The override is consumed
- *            at sleep entry; the next wake (and every later one) reverts to the
- *            configured cadence. An aborted sleep discards the override.
- * @limits:   optional [seconds:2 BE]; ceiling 65535 s (wire width). Recommended
- *            client-side floor >= 10 s (wake-storm guard).
+ *            != 1), 0x03 BAD_ARGS, 0x04 PERSIST_FAILED. CRITICAL client rule:
+ *            0x01-0x04 mean "rejected -- device still AWAKE and reachable,
+ *            nothing changed"; ONLY 0x00 means the target lacks deep sleep.
+ *            Never conflate them. The extended form cannot turn deep sleep on
+ *            (0x01 still applies) or off (cycle 0 never persists).
+ * @state:    session required when security enabled, for every form (PERSIST
+ *            changes stored config, so it is never exempt, whatever
+ *            SecurityConfig REWRITE_ALLOWED says). The short-form override is
+ *            consumed at sleep entry; the next wake reverts to the cycle in
+ *            force. An aborted sleep discards the first-sleep override but
+ *            keeps an accepted cycle.
+ * @limits:   short form [seconds:2 BE], ceiling 65535 s; extended form 60 s ..
+ *            7 days (persisted cycle <= 65535 s). Recommended client-side
+ *            floor >= 10 s for the short form (wake-storm guard). PERSIST
+ *            costs one config-record write when the value changes: hosts
+ *            should persist the usual cycle and send one-off gaps (night) as
+ *            first32 rather than persisting twice a day.
  * @targets:  Firmware (ESP32: honors duration, incl. D-FF-latch HW -- target
  *            design, see @changed; reTerminal E1001/2/3 have no latch and
- *            already plain timer-sleep) | Silabs (ACKs, IGNORES payload, enters
- *            EM4) | nRF targets: unsupported.
+ *            already plain timer-sleep; extended form from Unified 3.x with
+ *            2.7) | Silabs (ACKs [0x00][0x53], IGNORES payload, enters EM4
+ *            with button/NFC wake only -- no timer) | nRF targets:
+ *            unsupported. Hosts MUST NOT send the extended form to a target
+ *            that does not answer it; a 2-byte ACK from Silabs means the
+ *            device is now off until a button press.
  * @changed:  BREAKING vs shipped firmware -- opcode moved 0x0052 -> 0x0053
  *            (swapped with CMD_POWER_OFF within the unreleased 2.1 line). The
  *            [seconds:2 BE] payload shipped on 0x0052 (Firmware PR #97), so a
@@ -487,9 +949,21 @@
  *            request/response byte layout is otherwise UNCHANGED.
  * @since:    [seconds:2 BE] one-shot payload shipped in-2.x on 0x0052 (Firmware
  *            PR #97); documented, moved to 0x0053, and error namespace added
- *            in 2.1.
+ *            in 2.1. Extended form (cycle, PERSIST, ACK) in 2.7.
  * -------------------------------------------------------------------------- */
 #define CMD_DEEP_SLEEP                 0x0053u
+
+/* CMD_DEEP_SLEEP extended form (2.7): tail layout, flags, ranges, ACK status. */
+#define OD_DEEP_SLEEP_EXT_LEN              12u      /* payload bytes after the opcode */
+#define OD_DEEP_SLEEP_EXT_VERSION          0x01u
+#define OD_DEEP_SLEEP_FLAG_PERSIST         0x01u    /* write cycle into stored config */
+#define OD_DEEP_SLEEP_FLAG_RESERVED        0xFEu    /* must be 0; bit1 held for unix time */
+#define OD_DEEP_SLEEP_MIN_SECONDS          60u
+#define OD_DEEP_SLEEP_MAX_SECONDS          604800u  /* 7 days */
+#define OD_DEEP_SLEEP_PERSIST_MAX_SECONDS  65535u   /* width of deep_sleep_time_seconds */
+#define OD_DEEP_SLEEP_CYCLE_RTC            0x00u    /* ACK status: cycle held in RTC memory */
+#define OD_DEEP_SLEEP_CYCLE_PERSISTED      0x01u    /* ACK status: cycle written to config */
+#define OD_DEEP_SLEEP_CYCLE_UNCHANGED      0x02u    /* ACK status: stored cycle already equal */
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x0070   @name: CMD_DIRECT_WRITE_START   @dir: host->device
@@ -522,8 +996,13 @@
  *            length). refresh: 0=FULL, 1=FAST/PARTIAL.
  * @response: [0x00][0x72] (RESP_DIRECT_WRITE_END_ACK, data complete) THEN an
  *            unsolicited refresh notification:
- *              [0x00][0x73] RESP_DIRECT_WRITE_REFRESH_SUCCESS (panel updated), or
+ *              [0x00][0x73] RESP_DIRECT_WRITE_REFRESH_SUCCESS (refresh sequence
+ *                           ran and BUSY released), or
  *              [0x00][0x74] RESP_DIRECT_WRITE_REFRESH_TIMEOUT (refresh timed out).
+ *            Neither proves that anything was drawn: no target can tell whether a
+ *            panel is attached, and with none BUSY reads idle, so the ACKs and 0x73
+ *            arrive as for a real panel. The same holds for every upload path
+ *            (0x0076 partial, 0x0080 PIPE, 0x0085 drive write).
  *            [0xFF][0x72] if the transfer was incomplete (missing bytes / zlib flush).
  * @errors:   NACK on incompleteness; refresh reported via 0x73/0x74.
  * @state:    finalizes the 0x70 session and triggers the panel refresh.
@@ -690,6 +1169,212 @@
  * -------------------------------------------------------------------------- */
 #define CMD_NFC_ENDPOINT               0x0083u
 
+/* --------------------------------------------------------------------------
+ * @opcode: 0x0084   @name: CMD_SPI_RAW   @dir: host->device
+ * @purpose:  Debug/bring-up escape hatch: drive the panel's SPI bus directly
+ *            so register sequences, init sequences and custom waveforms can be
+ *            tried without a firmware rebuild.
+ * @request:  [0x00][0x84][sub:1][args...]
+ *              sub = 0x00 OPEN   [flags:1]
+ *                      flags bit0 = after powering the rail and configuring
+ *                                   SPI/GPIO, also run the driver's full panel
+ *                                   init. Default (bit0 clear) brings up POWER
+ *                                   AND PINS ONLY and sends nothing, so virgin
+ *                                   register state is observable and the caller
+ *                                   owns the whole sequence.
+ *                    0x01 CMD    [cmd:1][data...]
+ *                      cmd byte is clocked with D/C low, any trailing bytes
+ *                      with D/C high (the usual command-then-parameters shape).
+ *                    0x02 DATA   [data...]
+ *                      all bytes with D/C high. Use to continue a payload that
+ *                      does not fit in one frame (see @limits).
+ *                    0x06 DATA_NOACK [data...]
+ *                      identical to DATA but emits NO response, so the host
+ *                      can stream with write-without-response. Intended for
+ *                      bulk pixel/LUT payloads where a round trip per frame
+ *                      dominates. No error can be reported; follow the burst
+ *                      with an ACKed sub-opcode to resynchronise.
+ *                    0x03 BUSY   [timeout_ms:2 LE]
+ *                    0x04 RESET  [hold_ms:1]
+ *                      drives RST low for hold_ms (clamped 1..50), then high.
+ *                    0x05 CLOSE
+ *                      sleep + power the rail down. Idempotent.
+ * @response: [0x00][0x84][sub:1][...]
+ *              OPEN/CMD/DATA/RESET/CLOSE: no extra data.
+ *              BUSY: [elapsed_ms:2 LE][busy:1]  busy = 1 if STILL busy at
+ *                    timeout (i.e. it timed out), 0 if BUSY released in time.
+ * @errors:   [0xFF][0x84][err:1][sub:1], err = OD_ERR_SPI_RAW_* (SECTION 4f).
+ * @state:    OPEN starts a session that PERSISTS across commands -- this is
+ *            the whole point. A raw command that re-initialises between calls
+ *            is useless for register debugging, because the reset silently
+ *            discards whatever the previous call staged.
+ *            OPEN first aborts any in-flight direct-write transfer (they share
+ *            one panel object). A BLE disconnect force-closes the session, so
+ *            a dropped link cannot leave the rail powered or the panel driving.
+ * @limits:   one frame carries <= 244 bytes total, so a single CMD moves ~240
+ *            data bytes; chain 0x02 DATA for more. BUSY timeout <= 90000 ms.
+ * @security: no special case -- it sits in the normal dispatch switch and so
+ *            inherits the standard gate: when encryption is enabled an
+ *            unauthenticated caller gets RESP_AUTH_REQUIRED and never reaches
+ *            the handler.
+ * @caution:  this bypasses every driver-level safety check. A malformed
+ *            sequence can leave the panel powered, mid-refresh, or driven with
+ *            a DC-imbalanced waveform, which degrades e-paper over time.
+ *            Prefer an explicit CLOSE rather than relying on disconnect.
+ * @targets:  Silabs      (NOT Firmware, NOT NRF54, NOT NRF52811)
+ * @since:    2.3 (shipped first in the Firmware_Silabs vendored copy; folded
+ *            back here for parity)
+ * -------------------------------------------------------------------------- */
+#define CMD_SPI_RAW                    0x0084u
+
+/* CMD_SPI_RAW sub-opcodes (request byte 2). */
+#define SPI_RAW_SUB_OPEN               0x00u
+#define SPI_RAW_SUB_CMD                0x01u
+#define SPI_RAW_SUB_DATA               0x02u
+#define SPI_RAW_SUB_BUSY               0x03u
+#define SPI_RAW_SUB_RESET              0x04u
+#define SPI_RAW_SUB_CLOSE              0x05u
+/* 0x06 DATA_NOACK: same as DATA but sends NO response, so the host can stream
+ * with BLE write-without-response instead of paying a round trip per frame.
+ * This is how CMD_DIRECT_WRITE_DATA (0x71) already moves bulk pixels; the
+ * ACK-per-frame cost dominated an early 16-colour render (54 s for 327 frames,
+ * i.e. ~165 ms each, almost all of it latency rather than transfer).
+ * Errors cannot be reported, by construction. Follow a burst with any ACKed
+ * sub-opcode (e.g. BUSY) to resynchronise and confirm the session is alive. */
+#define SPI_RAW_SUB_DATA_NOACK         0x06u
+
+/* CMD_SPI_RAW OPEN flags (request byte 3). */
+#define SPI_RAW_OPEN_FLAG_PANEL_INIT   0x01u   /* also run the full panel init */
+
+/* --------------------------------------------------------------------------
+ * @opcode: 0x0085   @name: CMD_DRIVE_WRITE_START   @dir: host->device
+ * @request:  [0x00][0x85][mode:1][refresh:1][flags:1][rsv:2]
+ *              [old_etag:4 BE]            present IFF flags bit3 ETAG (2.5)
+ *              [x:2][y:2][w:2][h:2] LE    present IFF flags bit4 RECT (2.6)
+ *              [uncompressed_size:4 LE]   present IFF flags bit0 COMPRESSED
+ *              [first data bytes...]
+ * @response: [0x00][0x85][mode:1][passes:1][temp_c:1] on accept.
+ *              `mode`   = the mode ACTUALLY SELECTED. The device enforces the
+ *                         mode's temp_policy (display_mode packet,
+ *                         opendisplay_structs.h): under policy SUBSTITUTE it
+ *                         may answer with a different, temperature-legal mode
+ *                         than the one requested. A host MUST read this back
+ *                         rather than assume its request was honoured.
+ *              `passes` = how many frames the device now expects, read from
+ *                         the CONFIG rather than assumed, so a host need not
+ *                         duplicate the mode table.
+ *              `temp_c` = device's best panel-temperature estimate, int8
+ *                         two's complement in degrees C; 0x7F = unknown.
+ * @errors:   [0xFF][0x85][err:1][mode:1], err = OD_ERR_DRIVE_* (SECTION 4e).
+ *
+ * @doc: A full-frame write that names the config-declared DRIVE MODE up front.
+ *
+ *       WHY NOT JUST REUSE 0x0070. The mode has to be known at START: this
+ *       driver uploads the waveform as part of the init sequence, BEFORE the
+ *       frame. 0x0072 END already carries a `refresh` byte, but it arrives
+ *       after the pixels are in the panel, which is a leftover from bb_epaper
+ *       re-sending the init at refresh time. `refresh` is carried here at START
+ *       instead, which is where it can still affect anything.
+ *
+ *       MULTI-PASS IS ONE TRANSFER, NOT THREE. A 3-pass mode drives the panel
+ *       three times with different pixel data; the host declares
+ *       passes * frame_bytes and streams the frames back to back, and the
+ *       device advances to the next pass at each frame boundary. One session
+ *       means one zlib stream across all three frames -- which matters, because
+ *       consecutive passes of the same image are highly correlated -- and it
+ *       keeps the panel rail up across the sequence without a keep-power flag.
+ *       The device never has to guess how many frames are still coming: it
+ *       knows the pass count from config and the host declared the total.
+ *
+ *       The host does NOT need to hardcode pass counts. It reads the
+ *       display_mode packet out of the config, or takes `passes` from this
+ *       command's ACK.
+ *
+ * @flags: bit0 COMPRESSED  payload carries uncompressed_size + zlib stream
+ *         bit1 PIPELINED   data arrives via 0x81 windowed frames, not 0x71.
+ *                          Only legal where 0x0080 is supported -- which is
+ *                          Firmware ONLY; Silabs/NRF54/NRF52811 must leave this
+ *                          clear and stream over 0x0071.
+ *         bit2 INLINE_LUT  the stream starts with rsv (LE) bytes of raw tables
+ *                          that stand in for the stored 0xAF slots (targets
+ *                          with a waveform cache; others refuse UNSUPPORTED).
+ *         bit3 ETAG        old_etag follows the header (2.5). Non-zero and not
+ *                          the displayed etag -> 0x09 ETAG_MISMATCH, refused
+ *                          before any panel I/O; 0 = the host claims nothing.
+ *                          Any accepted 0x0085 clears the displayed etag; set
+ *                          a new one with 0x0072 END's new_etag. Send only to
+ *                          proto_minor >= 5: older firmware ignores flags it
+ *                          does not know and would read old_etag as data.
+ *                          THE ASK (2.6): a built-in controller (0xB3) whose
+ *                          mode is FAST (display_mode tail) draws against its
+ *                          own record of the glass. When that record is lost
+ *                          and the claim MATCHES, the write is refused 0x09
+ *                          with the displayed etag KEPT and nothing drawn. The
+ *                          host then sends the frame the glass shows in the
+ *                          mode whose lut_slot[0] is LOAD_STATE (0xFE),
+ *                          claiming that etag and naming it again as END's
+ *                          new_etag, and retries the original write. A stale
+ *                          prior is refused on the load-state write itself, so
+ *                          a wrong record is never loaded. Unclaimed whole
+ *                          frames in a FAST mode are drawn with the
+ *                          controller's full refresh instead of asking.
+ *         bit4 RECT        [x,y,w,h] u16 LE follow old_etag (2.6): the mode is
+ *                          drawn on that rectangle; the rest of the glass is
+ *                          left as it is. The stream is a w x h frame at the
+ *                          mode's colour_scheme (packed as a whole frame of
+ *                          that size), size = passes * bytes(w,h); a FAST
+ *                          SEQUENCE mode streams the rectangle's old plane
+ *                          then its new plane per pass (x2). A built-in
+ *                          controller FAST mode streams the new plane only and
+ *                          uses its own record (THE ASK above). Every pass
+ *                          uses the same rectangle.
+ *                          Rules, all checked at START before any panel I/O:
+ *                            - requires bit3 ETAG with a non-zero claim:
+ *                              BAD_ARGS without one, ETAG_MISMATCH if it does
+ *                              not match. END's new_etag names the composite,
+ *                              which only the host holding the prior can name.
+ *                            - the mode's tail must set AREA or FAST
+ *                              (opendisplay_structs.h, display_mode tail);
+ *                              neither, a non-linear frame layout, a load-state
+ *                              mode or PIPELINED -> UNSUPPORTED.
+ *                            - w, h > 0, x+w <= width, y+h <= height, x and w
+ *                              multiples of the mode's rect_align (0 = 8),
+ *                              itself a multiple of the scheme's pixels per
+ *                              byte -> else BAD_ARGS.
+ *                            - never substituted: temp_policy SUBSTITUTE
+ *                              refuses TEMP_RANGE, and a built-in controller
+ *                              asks rather than falling back to a full refresh.
+ *                            - a target that cannot draw a window (no
+ *                              WINDOW escape, no built-in controller) refuses
+ *                              UNSUPPORTED.
+ *                          Firmware from 2.5 refuses bit4 BAD_ARGS as
+ *                          reserved, so trying it is safe on any device that
+ *                          takes ETAG.
+ *         bits5-7 reserved, must be 0; refused BAD_ARGS from 2.5 on, so a
+ *                          later flag cannot be misread by this firmware.
+ * @rsv:   2 bytes, must be 0 unless INLINE_LUT. (Per-upload temperature was a candidate here;
+ *         resolved instead by device-side temp_policy enforcement + the ACK's
+ *         temp_c -- see @response.)
+ * @state: a new START aborts any in-flight transfer. Data flows via 0x0071
+ *         (or 0x0081 when PIPELINED), and the session finalises with 0x0072.
+ *         A sequence containing an escape this target does not implement is
+ *         refused AT START with 0x07 SEQ_UNSUPPORTED, before any panel I/O
+ *         (see the drive-sequence escape table in opendisplay_structs.h).
+ * @timing: a pass boundary is a panel REFRESH and can land on ANY data chunk;
+ *         hosts must size per-chunk ack timeouts for the slowest declared
+ *         mode, not for link latency (observed refreshes: ~2.5 s to 35 s).
+ * @targets:  Silabs   (Firmware/NRF54/NRF52811: pending)
+ * @since:    2.3 (DRIVER_MIGRATION.md Rev 2)
+ * -------------------------------------------------------------------------- */
+#define CMD_DRIVE_WRITE_START          0x0085u
+
+/* CMD_DRIVE_WRITE_START flags (request byte 4). */
+#define DRIVE_WRITE_FLAG_COMPRESSED    0x01u
+#define DRIVE_WRITE_FLAG_PIPELINED     0x02u   /* Firmware target only */
+#define DRIVE_WRITE_FLAG_ETAG          0x08u   /* old_etag:4 BE after the header (2.5) */
+#define DRIVE_WRITE_FLAG_RECT          0x10u   /* x,y,w,h:2 LE each after old_etag (2.6) */
+#define DRIVE_WRITE_FLAG_RESERVED      0xE0u   /* bits 5-7: refused BAD_ARGS (2.5) */
+
 /* ==========================================================================
  * SECTION 2 -- RESPONSE / STATUS BYTES (8-bit)
  * ==========================================================================
@@ -710,6 +1395,14 @@
 #define RESP_FIRMWARE_VERSION          0x43u
 #define RESP_MSD_READ                  0x44u
 #define RESP_CONFIG_CLEAR              0x45u
+#define RESP_READ_IDENT                0x46u
+#define RESP_FLASH_INFO                0x47u
+#define RESP_FLASH_LIST                0x48u
+#define RESP_FLASH_ERASE               0x49u
+#define RESP_FLASH_PRELOAD             0x4Au
+#define RESP_FLASH_DISPLAY             0x4Bu
+#define RESP_ACTION_INFO               0x4Cu
+#define RESP_ACTION_FIRE               0x4Du
 #define RESP_AUTHENTICATE              0x50u
 #define RESP_ENTER_DFU                 0x51u
 #define RESP_POWER_OFF                 0x52u
@@ -730,6 +1423,10 @@
 
 /* NFC endpoint echo byte (was 0x82u in protocol v1; see CMD_NFC_ENDPOINT). */
 #define RESP_NFC_ENDPOINT              0x83u
+
+/* Raw-SPI / config-driven drive echo bytes. */
+#define RESP_SPI_RAW                   0x84u
+#define RESP_DRIVE_WRITE_START         0x85u
 
 /* @collision: RESPONSE byte 0x73 has two meanings, disambiguated by direction
  *   and context:
@@ -810,22 +1507,82 @@
 
 /* --------------------------------------------------------------------------
  * 4c. DEEP-SLEEP errors -- scope: CMD_DEEP_SLEEP (0x0053) ONLY.
- *     NACK frame: [0xFF][0x53][err][0x00].  Byte values 0x00..0x02 are reused
+ *     NACK frame: [0xFF][0x53][err][0x00].  Byte values 0x00..0x04 are reused
  *     from other namespaces -- scoped by the echoed opcode, as always. Note
  *     0x00 IS a valid error code here (a NACK's data[0], never a success
- *     marker). CLIENT RULE: 0x01/0x02 mean "rejected, device still AWAKE and
+ *     marker). CLIENT RULE: 0x01-0x04 mean "rejected, device still AWAKE and
  *     reachable"; ONLY 0x00 means deep sleep is unsupported on the target.
  *     Never conflate the two classes.
  * -------------------------------------------------------------------------- */
 #define OD_ERR_DEEP_SLEEP_UNSUPPORTED  0x00u   /* target has no deep sleep (nRF) */
 #define OD_ERR_DEEP_SLEEP_DISABLED     0x01u   /* deep_sleep_time_seconds == 0 in config */
 #define OD_ERR_DEEP_SLEEP_NOT_BATTERY  0x02u   /* power_mode != 1 (mains-powered) */
+#define OD_ERR_DEEP_SLEEP_BAD_ARGS     0x03u   /* extended form: range, reserved flag, PERSIST > 65535 */
+#define OD_ERR_DEEP_SLEEP_PERSIST_FAILED 0x04u /* extended form: stored-config write failed */
 
 /* --------------------------------------------------------------------------
  * 4d. POWER-OFF errors -- scope: CMD_POWER_OFF (0x0052) ONLY.
  *     NACK frame: [0xFF][0x52][err][0x00].
  * -------------------------------------------------------------------------- */
 #define OD_ERR_POWER_OFF_UNSUPPORTED   0x00u   /* no D-FF power latch on this target */
+
+/* --------------------------------------------------------------------------
+ * 4e. DRIVE-WRITE errors -- scope: CMD_DRIVE_WRITE_START (0x0085) ONLY.
+ *     NACK frame: [0xFF][0x85][err][mode].  Byte values overlap 4a/4b as
+ *     usual -- scoped by the echoed opcode.
+ * -------------------------------------------------------------------------- */
+#define OD_ERR_DRIVE_BAD_ARGS          0x01u   /* short payload / reserved != 0 */
+#define OD_ERR_DRIVE_NO_CONFIG         0x02u   /* no display, or no drive data */
+#define OD_ERR_DRIVE_BAD_MODE          0x03u   /* mode_index not in config */
+#define OD_ERR_DRIVE_BAD_SIZE          0x04u   /* declared size != passes*frame */
+#define OD_ERR_DRIVE_UNSUPPORTED       0x05u   /* e.g. PIPELINED on this target */
+#define OD_ERR_DRIVE_TEMP_RANGE        0x06u   /* temp outside mode range, temp_policy = REJECT */
+#define OD_ERR_DRIVE_SEQ_UNSUPPORTED   0x07u   /* sequence contains an escape this target
+                                                * does not implement; refused at START,
+                                                * before any panel I/O */
+#define OD_ERR_DRIVE_PANEL_BUSY        0x08u   /* the panel stayed BUSY while pass 0 was
+                                                * brought up; transient, retry */
+#define OD_ERR_DRIVE_ETAG_MISMATCH     0x09u   /* flags ETAG: old_etag != the displayed
+                                                * etag; the panel was not touched and the
+                                                * displayed etag is now 0 -- send a full
+                                                * frame (2.5). On a MATCHING claim: a
+                                                * built-in controller lost its record of
+                                                * the glass and asks for it, etag kept --
+                                                * see 0x0085 THE ASK (2.6) */
+
+/* --------------------------------------------------------------------------
+ * 4h. UPLOAD-START errors -- scope: the START of CMD_DIRECT_WRITE_START
+ *     (0x0070), CMD_PARTIAL_WRITE (0x0076) and PIPE (0x0080). The byte goes
+ *     where each START's NACK puts its error: [0xFF][0x70][err][0x00],
+ *     [0xFF][0x76][err][0x00] (4b namespace), [0xFF][0x80][err]... (4c).
+ *     Both values are free in every one of those sets.
+ * -------------------------------------------------------------------------- */
+#define OD_ERR_NEEDS_MIGRATION         0x08u   /* config has no drive packets for the
+                                                * display (or mode 0 breaks the mode-0
+                                                * rule): write a config with drive data */
+#define OD_ERR_PANEL_BUSY              0x09u   /* the panel stayed BUSY while the upload
+                                                * brought it up; transient, retry. Not
+                                                * sent by PIPE, which ACKs before the
+                                                * panel comes up */
+
+/* --------------------------------------------------------------------------
+ * 4g. CONFIG-WRITE errors -- scope: CMD_CONFIG_WRITE (0x0041) and
+ *     CMD_CONFIG_CHUNK (0x0042) when the write is committed.
+ *     NACK frame: [0xFF][0x41|0x42][err][0x00].
+ * -------------------------------------------------------------------------- */
+#define OD_ERR_CONFIG_WRITE_FAILED     0x00u   /* malformed, oversize or storage error */
+#define OD_ERR_CONFIG_WRITE_BUSY       0x01u   /* refused while a display pass reads the
+                                                * stored config; nothing stored, retry */
+
+/* --------------------------------------------------------------------------
+ * 4f. RAW-SPI errors -- scope: CMD_SPI_RAW (0x0084) ONLY.
+ *     NACK frame: [0xFF][0x84][err][sub]  (4th byte echoes the sub-opcode).
+ * -------------------------------------------------------------------------- */
+#define OD_ERR_SPI_RAW_BAD_ARGS        0x01u   /* missing/short args */
+#define OD_ERR_SPI_RAW_NOT_OPEN        0x02u   /* CMD/DATA/BUSY/RESET without OPEN */
+#define OD_ERR_SPI_RAW_NO_CONFIG       0x03u   /* no display configured */
+#define OD_ERR_SPI_RAW_PANEL           0x04u   /* panel bring-up / bad panel type */
+#define OD_ERR_SPI_RAW_UNKNOWN_SUB     0x05u
 
 /* ==========================================================================
  * SECTION 5 -- NFC SUB-PROTOCOL (rides CMD_NFC_ENDPOINT 0x0083)

@@ -19,15 +19,15 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.1   (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.11  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
- *   LAST CHANGED        2026-08-30
+ *   LAST CHANGED        2026-11-29
  *
  *   The two version schemes carried here are DISTINCT (see §6 Q2 of the plan):
  *     - OD_STRUCTS_VERSION_* : documents this spec file, like protocol.h's
  *       OD_PROTOCOL_VERSION. A compatibility marker; never transmitted.
  *     - OD_CONFIG_VERSION / OD_CONFIG_MINOR_VERSION : the ON-WIRE config-format
- *       version (currently 1 / 4). The OuterPacketHeader.version byte transmits
+ *       version (currently 1 / 6). The OuterPacketHeader.version byte transmits
  *       the MAJOR; the minor is negotiated/inspected by peers.
  *
  * --------------------------------------------------------------------------
@@ -66,7 +66,176 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.1)
+ *   Unreleased (since 2.11)
+ *     - Add each payload-layout change here as it lands. On the next version bump,
+ *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.11 (2026-11-29)  -- pins held through deep sleep
+ *     - MINOR, additive: SystemConfig.reserved[0..8] become sleep_hold_pins[8]
+ *       and sleep_hold_high; reserved shrinks to 6 bytes, the struct stays 22.
+ *       Firmware drives each listed pin to its level before deep sleep, keeps
+ *       it there through sleep, and releases it at boot. For enable lines of
+ *       parts the board does not use or must keep off while asleep (SD card,
+ *       microphone, panel rails). 0 or 0xFF = unused entry, so a config from
+ *       a writer that zeroed the reserved bytes holds nothing. A reader on
+ *       2.10 ignores the bytes.
+ *
+ *   2.10 (2026-11-29)  -- 4-bit calibration codes (16-gray palettes)
+ *     - MINOR, additive: DisplayCalibrationHead.cal_flags bit2 =
+ *       OD_DRIVE_CAL_FLAG_CODES_4BIT (carved from the reserved bits 2-7):
+ *       DisplayCalibrationEntry.codes packs 4-bit panel codes, pass p in bits
+ *       [4p+3:4p], at most 4 passes. For GRAY16 frames, whose 16 codes do not
+ *       fit the 2- or 3-bit layouts. CODES_3BIT and CODES_4BIT together are
+ *       invalid. A host that does not know the bit MUST NOT use the palette.
+ *     - Doc: a single-pass mode may carry a 0xB0 too; its palette is the
+ *       measured appearance of the mode's frame codes and takes the place of
+ *       the host's built-in palette for that scheme. No device reads 0xB0, and
+ *       hosts before 2.10 only use it for multi-pass and BWRY16 modes, so old
+ *       peers are unaffected.
+ *
+ *   2.9  (2026-11-29)  -- display_mode tail; built-in controller modes
+ *     - MINOR, additive: the display_mode (0xAE) tail after seq[], version 1,
+ *       is now in the spec (OD_DRIVE_MODE_EXT_*): ext_version, mode_flags,
+ *       budget_cost, scrub_before, hold_mask, held_k_code, rect_align; every field after
+ *       mode_flags may be left off. mode_flags bit1 AREA and bit2 FAST say
+ *       whether the mode takes a CMD_DRIVE_WRITE_START RECT (protocol 2.6)
+ *       and how; rect_align is the rectangle's x/w granularity. A 2.8 reader
+ *       stops at 37 + seq_len and never sees the tail.
+ *     - MINOR, additive: display_mode on a display_controller (0xB3) display
+ *       carries no sequence; lut_slot[0] names the controller's waveform,
+ *       0xFE (OD_DRIVE_NATIVE_LOAD_STATE) the load-state mode, and lut_slot[1]
+ *       an optional waveform drawn before it (0xFF none). Firmware that
+ *       predates lut_slot[1] draws lut_slot[0] alone.
+ *     - Doc: the banner's OD_STRUCTS_VERSION line said 2.7 under 2.8.
+ *
+ *   2.8  (2026-11-28)  -- compressed drive sequences (0xAE) and waveforms (0xAF)
+ *     - MINOR, additive: display_mode.seq_len bit 15 (OD_MODE_SEQ_COMPRESSED)
+ *       marks seq[] as a raw DEFLATE stream; the low 15 bits
+ *       (OD_MODE_SEQ_LEN_MASK) are its stored length. A 2.7 reader sees a
+ *       length past the body and treats the mode as absent; it cannot misread
+ *       the steps. Most of a mode is a copy of the panel's init sequence, so a
+ *       Spectra 6 mode drops from ~370 B to ~210 B.
+ *     - Doc only: display_lut.lut_slot bit 7 (OD_LUT_SLOT_COMPRESSED) has marked
+ *       a raw DEFLATE body since firmware 3.0; it is now in the spec, with
+ *       OD_LUT_SLOT_ID_MASK for the slot id.
+ *
+ *   2.7  (2026-11-28)  -- DeviceFlags bit 7 CHANNEL_SOUNDING
+ *     - MINOR, additive: OD_DEVICE_FLAG_CHANNEL_SOUNDING (1u << 7) enables the
+ *       BLE Channel Sounding reflector on nRF54L firmware. Bit 5 is
+ *       NM420_INIT only; a reader must not treat it as channel sounding.
+ *       Bit 6 stays reserved.
+ *
+ *   2.6  (2026-11-28)  -- Firmware 3.0 values (Firmware_Unified)
+ *     - MINOR, all additive: PanelIC 78 EP579YR_792X272 (GDEY0579F52, drawn
+ *       with frame_split HALVES + row_order FOLD) and 3005 M5PAPER_960X540;
+ *       SensorType 7 AHT20 and 8 PCF8563 (6 stays with the nRF firmware's
+ *       nPM1300); DeviceFlags bit 5 OD_DEVICE_FLAG_NM420_INIT; config packet
+ *       0xB3 OD_PKT_DISPLAY_CONTROLLER; DriveSeqEscape 0x0C WINDOW and 0x0D
+ *       FILL (advertised in CMD_READ_IDENT's escapes byte).
+ *     - ActionInfoResponse grows to 8 B with `tables` (0xB2 packets in the
+ *       config); `rejected` counts every malformed entry skipped, as the
+ *       walk no longer stops at the first. A reader of the first 7 bytes is
+ *       unaffected.
+ *     - Doc: DriveTempPolicy SUBSTITUTE falls back to mode 0 (the stock full)
+ *       when mode 0's own window covers the temperature, else refuses as
+ *       REJECT; the ACK's mode byte reports it.
+ *
+ *   2.5  (2026-11-28)  -- DisplayConfig frame layout (byte order a panel takes)
+ *     - DisplayConfig 0x20 carves 9 bytes from reserved[13] (offsets 33-41):
+ *       frame_split, frame_scan, part_width, part_stride, plane_invert,
+ *       pixel_pack, row_order; reserved shrinks to 4. They say in which order
+ *       the host emits frame bytes for panels whose controllers do not take a
+ *       linear row-major stream (two controllers per glass, column-major RAM,
+ *       folded or interleaved gate order, LSB-first, nibble-per-pixel). The
+ *       device still forwards uploaded bytes unchanged; it reads the fields to
+ *       size the frame and to render its own boot screen in the same order.
+ *       All zero = the linear layout every existing config already has.
+ *     - New enums FrameSplit, PixelPack, RowOrder; new bit sets FrameScan,
+ *       PlaneInvert. Any value or bit not defined here, and any non-zero byte
+ *       in the remaining reserved[4], MUST make a reader refuse the config, so
+ *       later additions fail loudly on readers that do not know them.
+ *     - ColorScheme 8 BWGBRY_SPLIT is retired: it is BWGBRY (4) with
+ *       frame_split = HALVES. Readers from 3.0 refuse it in DisplayConfig; the
+ *       value stays reserved and is never reused.
+ *     - MINOR, not MAJOR: a 2.4 reader sees zeros for every existing panel.
+ *       Non-zero layouts are only written for panels that 2.4 firmware cannot
+ *       drive correctly anyway.
+ *
+ *   2.4  (2026-11-25)  -- 3-bit calibration codes (Spectra 6 multi-pass modes)
+ *     - DisplayCalibrationHead.cal_flags bit1 = OD_DRIVE_CAL_FLAG_CODES_3BIT
+ *       (carved from the reserved bits 1-7): DisplayCalibrationEntry.codes
+ *       packs 3-bit panel codes, pass p in bits [3p+2:3p], at most 5 passes.
+ *       Clear = the 2-bit layout, unchanged. For panels whose frame codes are
+ *       3 bits wide (BWGBRY / BWGBRY_SPLIT: K0 W1 Y2 R3 B5 G6; 4 and 7 leave
+ *       the pixel as it is). A host that does not know the bit MUST NOT use
+ *       the palette; hosts written before 2.4 only use 0xB0 for BWRY16 modes,
+ *       and no device reads 0xB0, so old peers are unaffected.
+ *     - Doc-only: display_mode.color_scheme 0xFF on a multi-pass mode means
+ *       each pass frame packs as the panel's scheme (e.g. BWGBRY_SPLIT); the
+ *       mode's colours come from its 0xB0 palette, not from the scheme.
+ *
+ *   2.3  (2026-11-06)  -- action table + image-store payloads (Firmware_Unified BG22)
+ *     - Config packet 0xB2 = OD_PKT_ACTION_TABLE (length-prefixed, SINGLETON):
+ *       a sequence of ActionEntryHead (6 B) + step_count x ActionStep (4 B)
+ *       records -- trigger -> ordered effects with centisecond delays, run by
+ *       the device with no host connected. New enums ActionTrigger
+ *       (OD_ACTION_TRIG_*), ActionEffect (OD_ACTION_EFF_*), bits
+ *       ActionEntryFlags (OD_ACTION_FLAG_ENABLED), limit OD_ACTION_STEPS_MAX (8).
+ *       Documented rules: at most one 0xB2 (the device resolves by FIRST match,
+ *       so a second is silently shadowed -- clients REPLACE, never append);
+ *       structural faults stop the walk; unknown trigger/effect is accepted but
+ *       INACTIVE. Landed from Firmware_Unified (od_action.h, BG22_ACTION_SYSTEM.md)
+ *       where it shipped first as a target-local id.
+ *     - Message payloads for the protocol.h 2.4 image-store/action opcodes:
+ *       FlashInfoResponse (CMD_FLASH_INFO, 10 B), FlashSlotRecord
+ *       (CMD_FLASH_LIST, 6 B per slot), ActionInfoResponse (CMD_ACTION_INFO,
+ *       7 B), and the FlashSlotState enum (bit-lattice slot states).
+ *     - OD_CONFIG_MINOR_VERSION 5 -> 6: catches up with the "@since 1.6" tags
+ *       that 2.2 already put on the 0x80+ range and the drive packets (2.2 left
+ *       the constant at 5), and covers 0xB2.
+ *     - Fix: OD_STRUCTS_VERSION_MINOR/_STR were left at 1 / "2.1" by the 2.2
+ *       entry above; they now read 3 / "2.3".
+ *     - Doc-only: the drive-sequence banner notes which escapes are refused by
+ *       which executor (OD_ERR_DRIVE_SEQ_UNSUPPORTED is the portable signal).
+ *
+ *   2.2  (2026-11-03)  -- config-driven display driver (DRIVER_MIGRATION.md Rev 2)
+ *     - LENGTH-PREFIXED PACKET RANGE: packet-type ids 0x80-0xFF now carry a
+ *       2-byte LE body length after the id (SinglePacketHeaderEx), so a reader
+ *       can SKIP a type it does not know. The legacy range 0x00-0x7F is FROZEN
+ *       (no new fixed-size types, ever; 0x2D findmy_config is the last) and
+ *       writers MUST place all 0x80+ packets AFTER every legacy packet: an old
+ *       reader stops at the first 0x80+ id and keeps everything before it.
+ *     - Drive-data packets 0xAE-0xB1 (display_mode / display_lut /
+ *       display_calibration / display_panel): the panel drive recipe --
+ *       sequences, waveforms, BUSY policy, colour code map, calibration -- as
+ *       config data, replacing the firmware's compiled-in panel table. Variable
+ *       bodies: a fixed HEAD struct + one documented tail each. Packet ids
+ *       0x2E-0x31 were burned by pre-release lab builds carrying fixed-size
+ *       drafts of the same packets and are RESERVED -- never reuse.
+ *     - Drive sequence encoding: OD_SEQ_ESC_* escape set (busy / substitutions /
+ *       image / waveform / delay / SET-PIN / image-slice / CS-select /
+ *       read-scratch / write-from-scratch / waveform-slice), DriveSeqPinRef
+ *       (config-referenced pins so sequences stay board-independent),
+ *       DriveTempPolicy (device-enforced). Escapes 0x80+ reserved as
+ *       length-carrying for skippable future extensions; an executor MUST
+ *       pre-validate and refuse a sequence containing an escape it does not
+ *       implement (OD_ERR_DRIVE_SEQ_UNSUPPORTED, protocol.h 2.3).
+ *     - FindMyConfig packet 0x2D (128 B, singleton) folded back from the
+ *       Firmware_Silabs vendored superset where it shipped first: proximity-
+ *       network provisioning (FMDN / network A), FindMyCurve enum,
+ *       FindMyFlags bits. Parity restore; closes the "py-opendisplay cannot
+ *       read past 0x2D" interop hole by giving the layout one canonical home.
+ *     - ColorScheme value 10 = OD_COLOR_SCHEME_BWRY16: BWRY packing with a
+ *       16-colour multi-pass palette. Packs identically to BWRY(3); the pass
+ *       count comes from the display_mode packet. Value 9 is SKIPPED on
+ *       purpose (epaper-dithering uses 9 for a library-local Grayscale8 that
+ *       is deliberately not a wire value). MUST NOT be written into
+ *       DisplayConfig.color_scheme (0x20) -- 16-colour is a property of a MODE
+ *       (display_mode.color_scheme), the panel's scheme stays BWRY.
+ *     - DisplayConfig: reserved_pin_3..8 renamed aux_pin_1..6 (reserved-carve,
+ *       no size change): auxiliary panel-related pins (BS bus-select, waveform-
+ *       EEPROM CS/MISO, ...) addressed from drive sequences via DriveSeqPinRef.
+ *       0x00 AND 0xFF both mean "not wired" (legacy configs carry 0 here).
  *     - LedFlags bit4: OD_LED_FLAG_BUTTON_PRESS (short LED flash on physical
  *       button press / button-wake synthetic click; default off).
  *     - BuzzerFlags bit1: OD_BUZZER_FLAG_BUTTON_PRESS (short chirp on physical
@@ -75,8 +244,6 @@
  *       encryption active). Firmware sets it when encryption_enabled and master
  *       key are non-zero; dynamic[11] is all 0xFF when no display is configured.
  *       (Folded back from the Firmware side, PR #157 — parity restore.)
- *     - Add each payload-layout change here as it lands. On the next version bump,
- *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
  *
  *   2.1  (2026-08-30)
  *     - Add PanelIC value OD_PANEL_IC_M5PAPERS3_960X540 = 3004 (M5Stack PaperS3,
@@ -259,8 +426,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       1u
-#define OD_STRUCTS_VERSION_STR         "2.1"
+#define OD_STRUCTS_VERSION_MINOR       11u
+#define OD_STRUCTS_VERSION_STR         "2.11"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -295,10 +462,10 @@
 
 /* On-wire config-format version. UNLIKE OD_STRUCTS_VERSION / OD_PROTOCOL_VERSION,
  * these ARE transmitted / negotiated: OuterPacketHeader.version carries the
- * MAJOR byte. At 1.5 as of this header (the app's bundled config.yaml is at
+ * MAJOR byte. At 1.6 as of this header (the app's bundled config.yaml is at
  * minor 3 and must catch up). */
 #define OD_CONFIG_VERSION              1u   /* @doc "outer-packet major version byte" */
-#define OD_CONFIG_MINOR_VERSION        5u   /* @doc "config-format minor; backward-compatible additions" */
+#define OD_CONFIG_MINOR_VERSION        6u   /* @doc "config-format minor; backward-compatible additions" */
 
 /* CRC over the outer packet. CRC16-CCITT, poly 0x1021, init 0xFFFF, computed
  * over length+version+packets AS IF the 2-byte length field were 0x0000 (the
@@ -335,6 +502,31 @@ struct SinglePacketHeader {
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct SinglePacketHeader) == 2, "SinglePacketHeader wire size");
 
+/** @packet single-ex  @since 1.6  @doc "Header preceding each config payload whose
+ *  packet-type id is 0x80-0xFF: the LENGTH-PREFIXED range. Unlike the legacy
+ *  range (0x00-0x7F, SinglePacketHeader, payload length implied by the type),
+ *  these carry an explicit 2-byte LE body length, so ANY reader that knows this
+ *  one rule can SKIP a type it does not know and keep parsing. Rules:
+ *  (1) the legacy range 0x00-0x7F is FROZEN -- no new fixed-size packet types,
+ *      ever; 0x2D findmy_config is the last one.
+ *  (2) writers MUST place all 0x80+ packets AFTER every legacy packet. A legacy
+ *      reader stops at the first id it does not know; with 0x80+ sorted last it
+ *      sees exactly the config it understands and loses nothing.
+ *  (3) `length` counts BODY bytes only (not this 4-byte header), so a packet
+ *      occupies 4 + length bytes on the wire. A config cannot exceed the
+ *      transfer ceiling (4080 B on Silabs), so 16 bits is ample.
+ *  (4) packets are readable in place from flash: the length is known before
+ *      the body is touched, so no decode buffer is needed.
+ *  The same mechanism can later carry a long-form extension of a legacy packet
+ *  (e.g. a hypothetical 0xA0 superset of 0x20): old readers use the legacy one,
+ *  new readers prefer the long form." */
+struct SinglePacketHeaderEx {
+    uint8_t  number; /**< @doc "0-based sequential packet index within the outer packet (continues the legacy numbering)." */
+    uint8_t  id;     /**< @enum ConfigPacketType @doc "packet-type id, 0x80-0xFF (length-prefixed range)." */
+    uint16_t length; /**< @endian le @doc "body length in bytes, EXCLUDING this header. A reader skips an unknown type by advancing 4 + length." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct SinglePacketHeaderEx) == 4, "SinglePacketHeaderEx wire size");
+
 /* ==========================================================================
  * SECTION 2 -- CONFIG PACKET-TYPE IDS
  * ==========================================================================
@@ -362,7 +554,14 @@ enum ConfigPacketType {
     OD_PKT_BUZZER         = 0x29, /**< @doc "buzzer (repeatable, max 4). Canonical name is BUZZER (matches Silabs), resolving the Silabs BUZZER vs NRF54/yaml PASSIVE_BUZZER split; config.yaml's packet name (passive_buzzer) is regenerated to buzzer." */
     OD_PKT_NFC            = 0x2A, /**< @doc "nfc_config (repeatable, max 2)" */
     OD_PKT_FLASH          = 0x2B, /**< @doc "flash_config (repeatable, max 2)" */
-    OD_PKT_DATA_EXTENDED  = 0x2C  /**< @doc "data_extended (singleton)" */
+    OD_PKT_DATA_EXTENDED  = 0x2C, /**< @doc "data_extended (singleton)" */
+    OD_PKT_FINDMY         = 0x2D, /**< @doc "findmy_config (singleton). THE LAST LEGACY-RANGE ID: 0x00-0x7F is frozen as of structs 2.2 -- all new packet types go in the length-prefixed 0x80+ range (SinglePacketHeaderEx). Ids 0x2E-0x31 were burned by pre-release lab builds (fixed-size drafts of the drive packets now at 0xAE-0xB1) and are RESERVED; never reuse them." @since 1.5 */
+    OD_PKT_DISPLAY_MODE   = 0xAE, /**< @doc "display_mode (length-prefixed; repeatable, max 32): one drive mode -- name, colour scheme, pass count, waveform slots, temperature window, drive sequence." @since 1.6 */
+    OD_PKT_DISPLAY_LUT    = 0xAF, /**< @doc "display_lut (length-prefixed; repeatable, max 8): one waveform slot at its real size." @since 1.6 */
+    OD_PKT_DISPLAY_CAL    = 0xB0, /**< @doc "display_calibration (length-prefixed; repeatable, max 32): per-mode palette -- per-pass codes + measured CIELAB. HOST-ONLY: the device skips it." @since 1.6 */
+    OD_PKT_DISPLAY_PANEL  = 0xB1, /**< @doc "display_panel (length-prefixed; repeatable, max 4): per-panel drive properties -- BUSY trust/sense, colour code map, sleep sequence." @since 1.6 */
+    OD_PKT_ACTION_TABLE   = 0xB2, /**< @doc "action_table (length-prefixed; SINGLETON -- at most one per config, and a client replaces it rather than appending a second): trigger -> effect sequences the device runs locally. Body = ActionEntryHead + ActionStep records; see the 0xB2 section." @since 1.6 */
+    OD_PKT_DISPLAY_CONTROLLER = 0xB3  /**< @doc "display_controller (length-prefixed; per instance, first wins): selects a built-in controller driver (IT8951, MCU-timed parallel) instead of drive packets. v0 body 12 B: instance, version 0, class (0 command-driven, 1 IT8951, 2 parallel), flags (bit0 MIRRORED, bit1 GRAY16, bit2 TEMP_SENSOR), vcom_mv LE16 (0 keep stored), default_temp_c int8 (0x7F driver default), parallel_panel (1 Inkplate 5 V2, 2 Inkplate 10, 3 PaperS3), miso_pin, en_pin, ite_en_pin (0xFF none), reserved 0. A longer body is accepted; an unknown version or class is ignored." @since 2.6 */
 };
 
 /* ==========================================================================
@@ -424,12 +623,14 @@ enum ManufacturerId {
 #define OD_COMM_MODE_OEPL              (1u << 1) /* @doc "OEPL (OpenEPaperLink) transfer supported" */
 #define OD_COMM_MODE_WIFI              (1u << 2) /* @doc "WiFi transfer supported" */
 
-/* SystemConfig.device_flags @bits DeviceFlags (bits 5-7 reserved). */
+/* SystemConfig.device_flags @bits DeviceFlags (bit 6 reserved). */
 #define OD_DEVICE_FLAG_PWR_PIN         (1u << 0) /* @doc "device has external power management for the display etc." */
 #define OD_DEVICE_FLAG_XIAO_INIT       (1u << 1) /* @doc "apply Seeed XIAO low-power init" */
 #define OD_DEVICE_FLAG_WS_PP_INIT      (1u << 2) /* @doc "apply Waveshare PhotoPainter low-power init" */
 #define OD_DEVICE_FLAG_PWR_LATCH       (1u << 3) /* @doc "self-holding MOSFET latch on pwr_pin_2; optional long-press shutdown button on pwr_pin_3" */
 #define OD_DEVICE_FLAG_PWR_LATCH_DFF   (1u << 4) /* @doc "74AHC1G79 D-FF latch: pwr_pin_2=D (hold), pwr_pin_3=CP (clock); command 0x0052 releases latch" */
+#define OD_DEVICE_FLAG_NM420_INIT      (1u << 5) /* @doc "apply RockBase NM-EPD-420 low-power init: default peripheral and ADC enable pins LOW; hold them LOW in deep sleep" @since 2.6 */
+#define OD_DEVICE_FLAG_CHANNEL_SOUNDING (1u << 7) /* @doc "BLE Channel Sounding reflector: advertise the RAS service and answer ranging procedures on connect (needs a CS-capable radio; ignored elsewhere)" @since 2.7 */
 
 /** @struct SystemConfig  @packet 0x01  @required
  *  @doc "Host IC identity, communication capabilities, and power-management pins.
@@ -439,7 +640,9 @@ struct SystemConfig {
     uint8_t  communication_modes; /**< @bits CommunicationModes @doc "supported transfer modes (bitfield)." */
     uint8_t  device_flags;        /**< @bits DeviceFlags @doc "misc device / power-latch flags (bitfield)." */
     uint8_t  pwr_pin;             /**< @doc "primary power-management pin; 0xFF = not present." @default 0xFF */
-    uint8_t  reserved[15];        /**< @reserved @doc "future use; must be 0." */
+    uint8_t  sleep_hold_pins[8];  /**< @doc "GPIOs driven and held at a fixed level through deep sleep and released at boot (enable lines of unused or switched-off parts); 0 or 0xFF = unused entry." @since 2.11 */
+    uint8_t  sleep_hold_high;     /**< @doc "bit i set: sleep_hold_pins[i] is held HIGH; clear: held LOW." @since 2.11 */
+    uint8_t  reserved[6];         /**< @reserved @doc "future use; must be 0." */
     uint8_t  pwr_pin_2;           /**< @doc "aux enable / battery-latch hold / pwr_latch_dff D input; 0 or 0xFF = firmware default." */
     uint8_t  pwr_pin_3;           /**< @doc "aux enable / battery-latch shutdown button / pwr_latch_dff CP clock; 0 or 0xFF = none/default." */
 } __attribute__((packed));
@@ -564,7 +767,8 @@ enum ColorScheme {
     OD_COLOR_SCHEME_GRAY4        = 5,   /**< @doc "2bpp 4-level gray" */
     OD_COLOR_SCHEME_GRAY16       = 6,   /**< @doc "4bpp 16-level gray" */
     OD_COLOR_SCHEME_SEVEN_COLOR  = 7,   /**< @doc "7-color (Spectra/ACeP 7, config.yaml '7color')" @changed "2.0: value 7 is SEVEN_COLOR; the former COLOR_SCHEME_GRAY8=7 was a mistake (gray8 is not a real scheme) and is removed -- not renumbered." */
-    OD_COLOR_SCHEME_BWGBRY_SPLIT = 8,   /**< @doc "Spectra 6 nibbles, left-half plane then right-half plane (dual-CS panels, no device framebuffer)" */
+    OD_COLOR_SCHEME_BWGBRY_SPLIT = 8,   /**< @doc "RETIRED: Spectra 6 nibbles, left-half plane then right-half plane. Write BWGBRY (4) with DisplayConfig.frame_split = OD_FRAME_SPLIT_HALVES instead; readers from 3.0 refuse 8 in DisplayConfig. The value stays reserved and is never reused." @changed "2.5: retired in favour of frame_split." */
+    OD_COLOR_SCHEME_BWRY16       = 10,  /**< @doc "BWRY packing with a 16-colour multi-pass palette. Packs IDENTICALLY to BWRY(3): 2bpp, one plane; the number of frames comes from the display_mode (0xAE) pass count, not from this value. Exists so a host image pipeline can select the 16-entry palette (display_calibration 0xB0). MUST NOT be written into DisplayConfig.color_scheme -- the PANEL's scheme stays BWRY(3); 16-colour is a property of a MODE (display_mode.color_scheme). Value 9 is SKIPPED on purpose: epaper-dithering uses 9 for a library-local Grayscale8 that is deliberately not a wire value." @since 1.6 */
     OD_COLOR_SCHEME_RGB565       = 100, /**< @doc "RGB565 (non-epaper)" */
     OD_COLOR_SCHEME_RGB888       = 101, /**< @doc "RGB888 (non-epaper)" */
     OD_COLOR_SCHEME_RGB16BPC     = 102  /**< @doc "16 bits per channel (non-epaper)" */
@@ -655,6 +859,7 @@ enum PanelIC {
     OD_PANEL_IC_EP40_SPECTRA_400X600     = 74  , /**< @doc "GDEP040E01 Spectra 6 4\" 400x600" */
     OD_PANEL_IC_EP27_176X264             = 75  , /**< @doc "Badger2350 B/W 2.7\"" */
     OD_PANEL_IC_EP27_176X264_4GRAY       = 76  , /**< @doc "Badger2350 4-gray 2.7\"" */
+    OD_PANEL_IC_EP579YR_792X272          = 78  , /**< @doc "GDEY0579F52 5.79\" BWRY (two IST7158; frame_split HALVES, row_order FOLD). 77 is taken by ep42r3_400x300 in the toolbox config.yaml." @since 2.6 */
     OD_PANEL_IC_UC8176_420_BW            = 1000, /**< @doc "UC8176 4.2\" B/W (M3 / EPD-nRF5 driver line, values 1000-1030)" */
     OD_PANEL_IC_SSD1619_420_BWR          = 1001, /**< @doc "SSD1619 4.2\" B/W/R" */
     OD_PANEL_IC_UC8176_420_BWR           = 1002, /**< @doc "UC8176 4.2\" B/W/R" */
@@ -690,7 +895,8 @@ enum PanelIC {
     OD_PANEL_IC_ED103TC2_1872X1404_4GRAY = 3001, /**< @doc "same panel as 3000; 4bpp (16-level gray via FastEPD)" */
     OD_PANEL_IC_INKPLATE5V2_1280X720     = 3002, /**< @doc "Soldered Inkplate 5 V2 (ED050WROW, 1280x720, 1bpp; FastEPD native parallel path)" */
     OD_PANEL_IC_INKPLATE10_1200X825      = 3003, /**< @doc "Soldered Inkplate 10 (ED097TC2, 1200x825, 1bpp; FastEPD native parallel path)" */
-    OD_PANEL_IC_M5PAPERS3_960X540        = 3004  /**< @doc "M5Stack PaperS3 (ED047TC1-class, 960x540, 16-gray capable; FastEPD native parallel path)" @since 1.5 */
+    OD_PANEL_IC_M5PAPERS3_960X540        = 3004, /**< @doc "M5Stack PaperS3 (ED047TC1-class, 960x540, 16-gray capable; FastEPD native parallel path)" @since 1.5 */
+    OD_PANEL_IC_M5PAPER_960X540          = 3005  /**< @doc "M5Stack M5Paper (ED047TC1 behind an IT8951 over SPI; FastEPD IT8951 path)" @since 2.6 */
 };
 
 /* DisplayConfig.transmission_modes @bits TransmissionModes (bits 5-6 reserved --
@@ -704,9 +910,53 @@ enum PanelIC {
 #define OD_TRANSMISSION_MODE_RESERVED_6              (1u << 6) /* @reserved @doc "reserved; must be 0 (placeholder name for a future transmission mode)" */
 #define OD_TRANSMISSION_MODE_CLEAR_ON_BOOT           (1u << 7) /* @doc "Clear screen on boot. Synonymous with config.yaml's no_boot_text / NO_BOOT_TEXT -- same bit, same behavior (clearing on boot is why no boot text shows)." */
 
+/* ---- DisplayConfig frame layout (2.5) ---------------------------------------
+ * The order in which the host emits the frame bytes. The device forwards
+ * uploaded bytes unchanged and has no framebuffer, so a panel whose controllers
+ * do not take one linear row-major stream needs the host to produce that order.
+ * Applied in this order to the packed frame of DisplayConfig.color_scheme:
+ *   1. frame_split cuts the frame into parts, one per controller;
+ *   2. within each part, row_order and frame_scan fix the byte order;
+ *   3. pixel_pack, plane_invert and FRAME_SCAN_LSB_FIRST fix each byte.
+ * All zero = one part, rows top to bottom, MSB-first, as packed by the scheme.
+ * A value or bit not defined below MUST make the reader refuse the config.
+ * ------------------------------------------------------------------------- */
+
+/** @enum FrameSplit  @width 1  @since 2.5
+ *  @doc "how many controllers share the frame (DisplayConfig.frame_split)." */
+enum FrameSplit {
+    OD_FRAME_SPLIT_NONE   = 0, /**< @doc "one part: the whole frame" */
+    OD_FRAME_SPLIT_HALVES = 1  /**< @doc "two parts side by side, left part first; each is sent as its own IMAGE_SLICE (part 0 of 2, part 1 of 2). Part n covers panel columns [n * part_stride, n * part_stride + part_width); columns past the panel's edge are sent as white." */
+};
+
+/** @enum RowOrder  @width 1  @since 2.5
+ *  @doc "order of the rows inside each part (DisplayConfig.row_order)." */
+enum RowOrder {
+    OD_ROW_ORDER_LINEAR     = 0, /**< @doc "rows 0 .. h-1" */
+    OD_ROW_ORDER_FOLD       = 1, /**< @doc "rows in pairs from both ends: h-1, 0, h-2, 1, ... (one gate driver per half of the glass, fed bottom row then top row)" */
+    OD_ROW_ORDER_INTERLEAVE = 2  /**< @doc "rows in pairs (y, y+1) sent as ONE stream, pixel by pixel: for each column x, the code of (x, y+1) then the code of (x, y). Defined for 2-bit codes; h is even." */
+};
+
+/** @enum PixelPack  @width 1  @since 2.5
+ *  @doc "how pixel codes are packed into bytes (DisplayConfig.pixel_pack)." */
+enum PixelPack {
+    OD_PIXEL_PACK_SCHEME = 0, /**< @doc "as color_scheme packs them" */
+    OD_PIXEL_PACK_NIBBLE = 1  /**< @doc "one pixel per nibble, high nibble = left pixel; the 2-bit code sits in the nibble's low bits, upper bits 0. For 2-bit schemes (BWRY): doubles the frame size." */
+};
+
+/* DisplayConfig.frame_scan @bits FrameScan (bits 4-7 reserved) @since 2.5 */
+#define OD_FRAME_SCAN_COLUMN_MAJOR (1u << 0) /* @doc "each part is sent column by column: for each byte-column (8 / bpp pixels wide), one byte per row, rows in row_order. For controllers whose RAM address counter steps along the gate direction." */
+#define OD_FRAME_SCAN_MIRROR_X     (1u << 1) /* @doc "columns right to left inside each part (for a controller whose source direction cannot be set by a command)" */
+#define OD_FRAME_SCAN_MIRROR_Y     (1u << 2) /* @doc "rows bottom to top inside each part, applied before row_order" */
+#define OD_FRAME_SCAN_LSB_FIRST    (1u << 3) /* @doc "the leftmost pixel of each byte is in the least significant bits (each byte bit-reversed in pixel units)" */
+
+/* DisplayConfig.plane_invert @bits PlaneInvert (bits 2-7 reserved) @since 2.5 */
+#define OD_PLANE_INVERT_0 (1u << 0) /* @doc "invert every bit of plane 0 (the only plane of a one-plane scheme)" */
+#define OD_PLANE_INVERT_1 (1u << 1) /* @doc "invert every bit of plane 1 (the colour plane of BWR / BWY, the second plane of GRAY4)" */
+
 /** @struct DisplayConfig  @packet 0x20  @repeatable max=4
  *  @doc "Per-panel configuration: geometry, controller, SPI pins, color scheme,
- *  and supported transmission modes. Up to 4 instances. 46 bytes." */
+ *  and supported transmission modes, and the frame layout. Up to 4 instances. 46 bytes." */
 struct DisplayConfig {
     uint8_t  instance_number;        /**< @doc "0-based display index (unique per display block)." */
     uint8_t  display_technology;     /**< @enum DisplayTechnology @doc "panel technology." */
@@ -727,14 +977,21 @@ struct DisplayConfig {
     uint8_t  transmission_modes;     /**< @bits TransmissionModes @doc "supported image/data transmission modes (bitfield)." */
     uint8_t  clk_pin;                /**< @doc "SPI SCLK pin." */
     uint8_t  cs_pin_2;               /**< @doc "second CS for panels split over 2 drivers (dual-controller Spectra); 0xFF = none. Canonical name (firmware called it reserved_pin_2)." @since 1.4 @default 0xFF */
-    uint8_t  reserved_pin_3;         /**< @reserved @doc "spare pin; must be 0." */
-    uint8_t  reserved_pin_4;         /**< @reserved @doc "spare pin; must be 0." */
-    uint8_t  reserved_pin_5;         /**< @reserved @doc "spare pin; must be 0." */
-    uint8_t  reserved_pin_6;         /**< @reserved @doc "spare pin; must be 0." */
-    uint8_t  reserved_pin_7;         /**< @reserved @doc "spare pin; must be 0." */
-    uint8_t  reserved_pin_8;         /**< @reserved @doc "spare pin; must be 0." */
+    uint8_t  aux_pin_1;              /**< @doc "auxiliary panel pin 1 (was reserved_pin_3; reserved-carve). Board wiring for panel-adjacent signals a drive sequence must touch -- BS bus-select, waveform-EEPROM CS, EEPROM MISO, ... -- addressed from sequences via DriveSeqPinRef, never by GPIO number, so panels.yaml stays board-independent. 0x00 AND 0xFF both mean 'not wired' (legacy configs carry 0 here)." @since 1.6 */
+    uint8_t  aux_pin_2;              /**< @doc "auxiliary panel pin 2 (was reserved_pin_4); see aux_pin_1." @since 1.6 */
+    uint8_t  aux_pin_3;              /**< @doc "auxiliary panel pin 3 (was reserved_pin_5); see aux_pin_1." @since 1.6 */
+    uint8_t  aux_pin_4;              /**< @doc "auxiliary panel pin 4 (was reserved_pin_6); see aux_pin_1." @since 1.6 */
+    uint8_t  aux_pin_5;              /**< @doc "auxiliary panel pin 5 (was reserved_pin_7); see aux_pin_1." @since 1.6 */
+    uint8_t  aux_pin_6;              /**< @doc "auxiliary panel pin 6 (was reserved_pin_8); see aux_pin_1." @since 1.6 */
     uint16_t full_update_mC;         /**< @endian le @unit mC @doc "energy consumed by a full refresh; 0 = unknown." */
-    uint8_t  reserved[13];           /**< @reserved @doc "future use; must be 0." */
+    uint8_t  frame_split;            /**< @enum FrameSplit @doc "controllers sharing the frame; see the frame layout block above." @since 2.5 */
+    uint8_t  frame_scan;             /**< @bits FrameScan @doc "byte order inside each part." @since 2.5 */
+    uint16_t part_width;             /**< @endian le @unit px @doc "columns each part carries on the wire; 0 = pixel_width / parts. A part boundary must fall on a byte at the scheme's bit depth." @since 2.5 */
+    uint16_t part_stride;            /**< @endian le @unit px @doc "panel column where the next part starts, relative to this one; 0 = part_width. Smaller than part_width = the parts overlap; larger = padding columns between them." @since 2.5 */
+    uint8_t  plane_invert;           /**< @bits PlaneInvert @doc "planes sent bit-inverted." @since 2.5 */
+    uint8_t  pixel_pack;             /**< @enum PixelPack @doc "pixel packing; 0 = as the scheme packs." @since 2.5 */
+    uint8_t  row_order;              /**< @enum RowOrder @doc "row order inside each part." @since 2.5 */
+    uint8_t  reserved[4];            /**< @reserved @doc "future use; must be 0. A reader MUST refuse a config with any of these non-zero." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct DisplayConfig) == 46, "DisplayConfig wire size");
 
@@ -783,7 +1040,10 @@ enum SensorType {
     OD_SENSOR_TYPE_HUMIDITY    = 2, /**< @doc "generic humidity sensor" */
     OD_SENSOR_TYPE_AXP2101     = 3, /**< @doc "AXP2101 power-management IC" */
     OD_SENSOR_TYPE_SHT40       = 4, /**< @doc "Sensirion SHT40 (I2C); writes 3 LE bytes into MSD dynamic data (21 bits: 0.1C, 0.1% RH)" */
-    OD_SENSOR_TYPE_BQ27220     = 5  /**< @doc "TI BQ27220 fuel gauge (I2C 0x55); voltage in MSD bytes 14-15, one packed dynamic byte (bits 0-6 SOC%, bit7 charging)" */
+    OD_SENSOR_TYPE_BQ27220     = 5, /**< @doc "TI BQ27220 fuel gauge (I2C 0x55); voltage in MSD bytes 14-15, one packed dynamic byte (bits 0-6 SOC%, bit7 charging)" */
+    /* 6 is taken by the nRF firmware's nPM1300 PMIC (targets/nordic-zephyr protocol_pending.h). */
+    OD_SENSOR_TYPE_AHT20       = 7, /**< @doc "AHT20 (I2C 0x38); wake-time sample in SHT40-compatible 3-byte MSD format" @since 2.6 */
+    OD_SENSOR_TYPE_PCF8563     = 8  /**< @doc "PCF8563 / BM8563 RTC (I2C 0x51) as the power-off wake source; publishes no MSD data" @since 2.6 */
 };
 
 /** @struct SensorData  @packet 0x23  @repeatable max=4
@@ -1095,6 +1355,380 @@ struct DataExtended {
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct DataExtended) == 288, "DataExtended wire size");
 
+/* -----------------------------------------------------------------------
+ * 0x2D  findmy_config  (the LAST legacy-range packet; 0x00-0x7F is frozen)
+ * ----------------------------------------------------------------------- */
+
+/** @enum FindMyCurve  @width 1  @doc "FMDN EID curve selector (FindMyConfig.fmdn_curve)." */
+enum FindMyCurve {
+    OD_FINDMY_CURVE_SECP160R1 = 0, /**< @doc "20-byte static EID (network G / legacy AD). Uses advertisement_key." */
+    OD_FINDMY_CURVE_SECP256R1 = 1  /**< @doc "32-byte rotating EID on SECP256R1 (extended AD)." */
+};
+
+/* FindMyConfig.flags @bits FindMyFlags (bits 2-7 reserved). */
+#define OD_FINDMY_FLAG_FMDN_ENABLE   (1u << 0) /* @doc "enable network G (FMDN) advertising." */
+#define OD_FINDMY_FLAG_NET_A_ENABLE  (1u << 1) /* @doc "enable network A (legacy offline-finding) advertising." */
+
+/** @struct FindMyConfig  @packet 0x2D  @since 1.5
+ *  @doc "Proximity-network provisioning blob. Singleton. 128 bytes. For network G use
+ *  fmdn_curve=secp160r1 with advertisement_key=generate_eid(eik,0) (static beacon_counter=0).
+ *  SECP256R1 rotates from eik+time_base on-device.
+ *  For network A set net_a_enable and net_a_adv_key to the 28-byte P-224 advertisement public key X.
+ *  net_a_time_base stays 0 (static mode, no on-device rotation). Reserved bytes must be zero.
+ *  Folded back from the Firmware_Silabs vendored superset (parity restore): this packet
+ *  shipped before it had a canonical home, which is exactly the interop hole the frozen
+ *  legacy range + 0x80+ length rule now prevent -- a reader that did not know 0x2D could
+ *  not skip it and lost everything behind it." */
+struct FindMyConfig {
+    uint8_t flags;                   /**< @bits FindMyFlags @doc "enable flags; bits 2-7 reserved." */
+    uint8_t fmdn_k;                  /**< @doc "FMDN rotation-period exponent K (typically 10)." */
+    uint8_t fmdn_curve;              /**< @enum FindMyCurve @doc "FMDN EID curve selector." */
+    uint8_t reserved0[5];            /**< @reserved @doc "must be 0; pads the control header to 8 bytes." */
+    uint8_t eik[32];                 /**< @doc "Network G ephemeral identity key (32 bytes)." */
+    uint8_t net_a_adv_key[28];       /**< @doc "Network A 28-byte advertisement public key X (not the private key)." */
+    uint32_t time_base_unix;         /**< @endian le @unit s @doc "Unix epoch for SECP256R1 rotation; unused for static SECP160 (write 0)." */
+    uint32_t net_a_time_base;        /**< @endian le @unit s @doc "unused in static network A mode; write 0." */
+    uint8_t advertisement_key[20];   /**< @doc "Static 20-byte SECP160 EID for network G (generate_eid(eik,0)); zero when unused." */
+    uint8_t reserved1[32];           /**< @reserved @doc "must be 0; reserved for future extensions." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct FindMyConfig) == 128, "FindMyConfig wire size");
+
+/* ==========================================================================
+ * 0xAE-0xB1  PANEL DRIVE DATA  (length-prefixed range, SinglePacketHeaderEx)
+ * ==========================================================================
+ * The panel drive recipe as CONFIG data, replacing the firmware's compiled-in
+ * panel table (vendored bb_epaper): every command byte, every waveform, the
+ * BUSY policy and the colour code map arrive in these packets. The firmware
+ * knows how to EXECUTE a sequence; the config knows WHAT the sequence is. A
+ * device with none of these packets cannot drive its panel at all.
+ * Design review: Firmware_Silabs docs/DRIVER_MIGRATION.md (Rev 2).
+ *
+ * These are VARIABLE-BODY packets: each is a fixed HEAD struct (below) followed
+ * by ONE documented tail; the total body length travels in
+ * SinglePacketHeaderEx.length. Packet ids 0x2E-0x31 were burned by pre-release
+ * lab builds carrying fixed-size drafts of these packets; RESERVED, never reuse.
+ *
+ * DRIVE SEQUENCE ENCODING -- the contract everything else hangs off.
+ * A mode's whole recipe for one pass is a byte string of steps:
+ *     [len][cmd][data...]        len counts cmd+data, len >= 1
+ * A step always has a command byte, so len = 0x00 is impossible as a step and
+ * is free as the ESCAPE prefix: [0x00][esc][args...] with esc = DriveSeqEscape
+ * (argument shapes documented per value below). One sequence is the whole
+ * recipe for a pass -- registers, waveform upload, image, power-on, refresh --
+ * so waveform placement is simply the POSITION of the LUT escape in the
+ * sequence, and the executor needs no per-panel opinions.
+ * Escapes 0x80-0xFF are RESERVED and length-carrying ([0x00][esc][len][args]),
+ * so a future OPTIONAL escape can be skipped by executors that know this rule.
+ * An executor MUST pre-validate a sequence and refuse it wholesale -- NACK
+ * OD_ERR_DRIVE_SEQ_UNSUPPORTED, BEFORE any panel I/O -- if it contains an
+ * escape it does not know or has not implemented. No partial execution.
+ * Executor status (doc-only): Firmware_Unified's efr32bg22-slc target
+ * implements CS_SELECT (0x08), READ_SCRATCH (0x09) and WRITE_SCRATCH (0x0A)
+ * -- HARDWARE-UNVERIFIED. Other executors may still refuse them; the START-time
+ * OD_ERR_DRIVE_SEQ_UNSUPPORTED NACK is the portable signal, so a host needs no
+ * per-target escape table.
+ * ========================================================================== */
+
+/** @enum DriveSeqEscape  @width 1
+ *  @doc "Escape codes inside a drive sequence ([0x00][esc][args...], see the
+ *  section banner). Argument byte counts are fixed per value (0x00-0x7F);
+ *  0x80+ reserved escapes carry an explicit length byte instead." */
+enum DriveSeqEscape {
+    OD_SEQ_ESC_END           = 0x00, /**< @doc "end of sequence (no args)." */
+    OD_SEQ_ESC_BUSY          = 0x01, /**< @doc "wait for BUSY to clear per display_panel busy policy (no args)." */
+    OD_SEQ_ESC_SUBST         = 0x02, /**< @doc "args [n][off,val]*n: next step is sent with n (offset,value) byte substitutions applied -- waveform-header patching." */
+    OD_SEQ_ESC_IMAGE         = 0x03, /**< @doc "stream the WHOLE image frame here (no args; executor pauses for 0x71/0x81 data). Equivalent to IMAGE_SLICE part 0 of 1." */
+    OD_SEQ_ESC_LUT           = 0x04, /**< @doc "stream the WHOLE waveform slot of the current pass here (no args). Slot selected by display_mode.lut_slot[pass]." */
+    OD_SEQ_ESC_DELAY         = 0x05, /**< @doc "args [lo][hi]: wait N ms (u16 LE). NOT a BUSY substitute -- exists for panels whose BUSY is unusable and for fixed settles." */
+    OD_SEQ_ESC_SET_PIN       = 0x06, /**< @doc "args [pin_ref][level]: set a config-referenced pin (DriveSeqPinRef; NEVER a raw GPIO number, so sequences stay board-independent). level 0/1 drive low/high; 2 = release to input/Hi-Z (bidirectional data line during 3-wire read-back). Covers BS bus-select (high for BWRY glass, toggled around UC8159 temperature read-back) and the waveform-EEPROM CS." @since 1.6 */
+    OD_SEQ_ESC_IMAGE_SLICE   = 0x07, /**< @doc "args [part][of]: stream slice `part` (0-based) of `of` equal slices of the frame. Slices divide the UNCOMPRESSED frame, so they compose with a compressed transfer. For split panels: dual-CS Spectra 6 (CS_SELECT then slice 1 of 2) and single-CS dual-controller glass addressed via cmd|0x80 (0x24+slice 0 of 2, 0xA4+slice 1 of 2)." @since 1.6 */
+    OD_SEQ_ESC_CS_SELECT     = 0x08, /**< @doc "args [cs_sel]: route following steps to chip-select n (0 = cs_pin, 1 = cs_pin_2). Sticky until changed; every sequence starts at 0." @since 1.6 */
+    OD_SEQ_ESC_READ_SCRATCH  = 0x09, /**< @doc "args [pin_ref][len]: clock `len` bytes (<= 16) into the scratch buffer, sampling `pin_ref` (DriveSeqPinRef) as the data-in line -- explicit because the read source varies (dc_pin doubles as MISO on some boards; a waveform EEPROM has its own MISO on an aux pin). Scratch is 16 bytes, zeroed at sequence start." @since 1.6 */
+    OD_SEQ_ESC_WRITE_SCRATCH = 0x0A, /**< @doc "args [cmd][off][len]: send command byte `cmd` followed by scratch[off..off+len) as data. With READ_SCRATCH this expresses e.g. the UC8159 panel-EEPROM flow (SET_PIN eeprom-CS, READ_SCRATCH PLL/VCOM, WRITE_SCRATCH into registers)." @since 1.6 */
+    OD_SEQ_ESC_LUT_SLICE     = 0x0B, /**< @doc "args [off:2 LE][len:2 LE]: stream bytes [off, off+len) of the current pass's waveform slot. For controllers whose waveform spans several registers (UC81xx 0x20-0x24): the slot stores the concatenation and the sequence sends one slice per register, so ONE slot per pass still suffices." @since 1.6 */
+    OD_SEQ_ESC_WINDOW        = 0x0C, /**< @doc "args [n][(kind,val)*n]: one step of n bytes (cmd first, n 1..32), each a literal (kind 0) or a geometry byte (kind 1; val bits 2..0 x0/x1/y0/y1/W-1/H-1/w/h, bit3 divide by 8, bit4 mirror, bit5 high byte) of the update window (the partial rectangle, else the whole panel)." @since 2.6 */
+    OD_SEQ_ESC_FILL          = 0x0D  /**< @doc "args [cmd][value][flags]: cmd, then a plane of `value`; flags bits 1..0 bpp (1/2/4; 3 refused), bit 7 the window instead of the whole panel." @since 2.6 */
+};
+
+/** @enum DriveSeqPinRef  @width 1
+ *  @doc "Pin references used by SET_PIN / READ_SCRATCH escape args. Values
+ *  index pins the config already names (DisplayConfig 0x20), NEVER raw GPIO
+ *  numbers -- a panels.yaml sequence must not depend on board wiring." */
+enum DriveSeqPinRef {
+    OD_SEQ_PINREF_AUX_1 = 0x00, /**< @doc "DisplayConfig.aux_pin_1" */
+    OD_SEQ_PINREF_AUX_2 = 0x01, /**< @doc "DisplayConfig.aux_pin_2" */
+    OD_SEQ_PINREF_AUX_3 = 0x02, /**< @doc "DisplayConfig.aux_pin_3" */
+    OD_SEQ_PINREF_AUX_4 = 0x03, /**< @doc "DisplayConfig.aux_pin_4" */
+    OD_SEQ_PINREF_AUX_5 = 0x04, /**< @doc "DisplayConfig.aux_pin_5" */
+    OD_SEQ_PINREF_AUX_6 = 0x05, /**< @doc "DisplayConfig.aux_pin_6" */
+    OD_SEQ_PINREF_RESET = 0x10, /**< @doc "DisplayConfig.reset_pin" */
+    OD_SEQ_PINREF_DC    = 0x11, /**< @doc "DisplayConfig.dc_pin (doubles as MISO on some boards)" */
+    OD_SEQ_PINREF_CS    = 0x12, /**< @doc "DisplayConfig.cs_pin" */
+    OD_SEQ_PINREF_CS_2  = 0x13, /**< @doc "DisplayConfig.cs_pin_2" */
+    OD_SEQ_PINREF_DATA  = 0x14, /**< @doc "DisplayConfig.data_pin (MOSI)" */
+    OD_SEQ_PINREF_CLK   = 0x15  /**< @doc "DisplayConfig.clk_pin (SCLK)" */
+};
+
+/** @enum DriveTempPolicy  @width 1
+ *  @doc "display_mode.temp_policy: what the DEVICE does when its temperature
+ *  estimate falls outside [temp_min_c, temp_max_c] at DRIVE_WRITE_START. The
+ *  device enforces -- it is the thing with a sensor; the 0x0085 ACK reports the
+ *  mode actually used plus temp_c (opendisplay_protocol.h 2.3)." */
+enum DriveTempPolicy {
+    OD_DRIVE_TEMP_ADVISORY   = 0, /**< @doc "run the requested mode regardless (window is documentation)." */
+    OD_DRIVE_TEMP_SUBSTITUTE = 1, /**< @doc "run mode 0 (the panel's stock full) instead, when mode 0's own window covers the current temperature (mode 0 should declare none); otherwise NACK as REJECT. The ACK's mode byte reports the substitution; hosts MUST read it back and send mode 0's frames." */
+    OD_DRIVE_TEMP_REJECT     = 2  /**< @doc "NACK with OD_ERR_DRIVE_TEMP_RANGE; nothing is driven." */
+};
+
+/* DisplayPanelHead.panel_flags @bits DisplayPanelFlags (bits 2-7 reserved). */
+#define OD_PANEL_FLAG_BUSY_USABLE   (1u << 0) /* @doc "the BUSY line can be polled; else use busy_fixed_delay_ms blind waits." */
+#define OD_PANEL_FLAG_LUT_SUPPORTED (1u << 1) /* @doc "panel honours a custom waveform (display_lut slots are meaningful)." */
+
+/* DisplayCalibrationHead.cal_flags @bits DriveCalFlags (bits 3-7 reserved). */
+#define OD_DRIVE_CAL_FLAG_MEASURED  (1u << 0) /* @doc "lab[] values were photometrically measured on THIS unit; 0 = borrowed/nominal placeholder." */
+#define OD_DRIVE_CAL_FLAG_CODES_3BIT (1u << 1) /* @doc "DisplayCalibrationEntry.codes packs 3-bit panel codes, pass p in bits [3p+2:3p], so a palette covers at most 5 passes; clear = 2-bit codes. Set for panels whose frame codes are 3 bits (BWGBRY, BWGBRY_SPLIT: 0 K, 1 W, 2 Y, 3 R, 5 B, 6 G; 4 and 7 leave the pixel unchanged, so a pass may use them to keep the previous pass's colour). A host that does not know this bit MUST NOT use the palette." @since 2.4 */
+#define OD_DRIVE_CAL_FLAG_CODES_4BIT (1u << 2) /* @doc "DisplayCalibrationEntry.codes packs 4-bit panel codes, pass p in bits [4p+3:4p], so a palette covers at most 4 passes. Set for GRAY16 frames (0 black .. 15 white). Never together with CODES_3BIT. A host that does not know this bit MUST NOT use the palette." @since 2.10 */
+
+/** @struct DisplayModeHead  @packet 0xAE  @repeatable max=32  @since 1.6
+ *  @doc "HEAD of a display_mode packet: one drive mode of one display. Body =
+ *  this 37-byte head + seq[seq_len] (the encoded drive sequence; see the
+ *  section banner for the step/escape grammar) + an optional tail (since 2.9,
+ *  OD_DRIVE_MODE_EXT_*). Body length = 37 + seq_len + tail, carried in
+ *  SinglePacketHeaderEx.length." */
+struct DisplayModeHead {
+    uint8_t  instance_number; /**< @doc "display instance this mode belongs to (DisplayConfig.instance_number)." */
+    uint8_t  mode_index;      /**< @doc "mode id named by CMD_DRIVE_WRITE_START's mode byte; unique per display." */
+    uint8_t  mode_name[12];   /**< @doc "human-readable mode name, NUL-padded ASCII (e.g. 'full', 'fast', '16colour')." */
+    uint8_t  color_scheme;    /**< @enum ColorScheme @doc "what this mode RENDERS (e.g. BWRY16 for a multi-pass 16-colour mode, GRAY16 for a grey mode on a BWR panel); 0xFF = inherit the panel's DisplayConfig.color_scheme. A multi-pass mode with 0xFF packs every pass frame as the panel's scheme (e.g. BWGBRY_SPLIT nibbles) and takes its colours from its display_calibration (0xB0) palette. This is the one legitimate home for mode-level schemes like BWRY16 that must never enter 0x20." */
+    uint8_t  passes;          /**< @min 1 @max 8 @doc "how many frames one transfer streams; the device re-runs the sequence per pass." */
+    uint8_t  temp_min_c;      /**< @doc "lower temperature bound, SIGNED int8 two's complement, degrees C." */
+    uint8_t  temp_max_c;      /**< @doc "upper temperature bound, SIGNED int8 two's complement, degrees C." */
+    uint8_t  temp_policy;     /**< @enum DriveTempPolicy @doc "device-enforced out-of-window behaviour." */
+    uint8_t  lut_slot[8];     /**< @doc "waveform slot per pass (display_lut.lut_slot); 0xFF = no custom waveform for that pass. Entries past `passes` are 0xFF. On a display_controller (0xB3) display the mode has seq_len 0 and passes 1, and the slots name the controller's own waveforms instead: lut_slot[0] the waveform that draws the frame (IT8951: the waveform file's mode number), or OD_DRIVE_NATIVE_LOAD_STATE; lut_slot[1] a waveform drawn from the same frame before it (e.g. INIT before GC16), or OD_DRIVE_NATIVE_NONE. The mode's color_scheme sets the frame's depth." @since 2.9 */
+    uint8_t  vsn1[8];         /**< @doc "per-pass waveform byte-3 patch value; 0 = none. Entries past `passes` are 0." */
+    uint16_t seq_len;         /**< @endian le @doc "bits 14..0 (OD_MODE_SEQ_LEN_MASK): byte length of the seq[] tail that follows this head, as stored. Bit 15 (OD_MODE_SEQ_COMPRESSED): seq[] is a raw DEFLATE stream (RFC 1951, no zlib header, window at most 1024 B) that inflates to the step grammar; the stored length is still the low 15 bits, so a mode's optional tail starts at 37 + (seq_len & OD_MODE_SEQ_LEN_MASK). A device without an inflater, or whose inflated-sequence buffer is too small, treats the mode as absent (CMD_DRIVE_WRITE_START NACKs it as a bad mode)." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct DisplayModeHead) == 37, "DisplayModeHead wire size");
+
+/* display_mode.seq_len @bits DisplayModeSeqLen (since 2.8). */
+#define OD_MODE_SEQ_COMPRESSED      (1u << 15) /* @doc "seq[] is a raw DEFLATE stream (window <= 1024 B); the device inflates it before validating the steps." */
+#define OD_MODE_SEQ_LEN_MASK        0x7FFFu    /* @doc "stored byte length of seq[]." */
+
+/* display_mode TAIL (since 2.9): optional bytes after seq[], at
+ * 37 + (seq_len & OD_MODE_SEQ_LEN_MASK) up to the body length. Version 1:
+ *   [0] ext_version  OD_DRIVE_MODE_EXT_VERSION; another value: ignore the tail
+ *   [1] mode_flags   OD_DRIVE_MODE_FLAG_*; bits 3-7 reserved, 0
+ *   [2] budget_cost  host only: units of the panel's update budget one update
+ *                    uses; 0 = a stock/scrub mode, which resets the count
+ *   [3] scrub_before host only: mode_index the host runs right before pass 1;
+ *                    0xFF none
+ *   [4] hold_mask    host only: bit n = frame code n leaves a pixel as it is;
+ *                    with a known prior (CMD_DRIVE_WRITE_START ETAG) the host
+ *                    sends such a code for every unchanged pixel. 0x00 or
+ *                    0xFF none
+ *   [5] held_k_code  host only: the code to send for an unchanged pixel whose
+ *                    prior code is 0 (black), in place of the lowest hold code
+ *                    (a panel whose held black fades gets a top-up pulse that
+ *                    ends on K). 0xFF none
+ *   [6] rect_align   x and w of a RECT write are multiples of this; 0 = 8.
+ *                    A multiple of the scheme's pixels per byte.
+ * A tail may end after mode_flags; a missing field reads as its "none".
+ * Later versions only append. A mode without a version-1 tail has no flags:
+ * it takes no rectangle. */
+#define OD_DRIVE_MODE_EXT_VERSION    1u
+#define OD_DRIVE_MODE_EXT_OFF_FLAGS  1u
+#define OD_DRIVE_MODE_EXT_OFF_BUDGET 2u
+#define OD_DRIVE_MODE_EXT_OFF_SCRUB  3u
+#define OD_DRIVE_MODE_EXT_OFF_HOLD   4u
+#define OD_DRIVE_MODE_EXT_OFF_HELD_K 5u
+#define OD_DRIVE_MODE_EXT_OFF_ALIGN  6u
+#define OD_DRIVE_MODE_HELD_K_NONE    0xFFu
+#define OD_DRIVE_MODE_SCRUB_NONE     0xFFu
+#define OD_DRIVE_MODE_RECT_ALIGN_DEFAULT 8u
+
+/* display_mode tail mode_flags @bits DriveModeFlags (since 2.9). */
+#define OD_DRIVE_MODE_FLAG_EXPERIMENTAL (1u << 0) /* @doc "host only: not a stock mode; offer it as experimental." */
+#define OD_DRIVE_MODE_FLAG_AREA      (1u << 1) /* @doc "takes a RECT: the mode's waveform drives every pixel in the rectangle to its target and nothing outside it. No prior on the wire. Declare it only where the controller refreshes just the window (UC81xx partial window, IT8951 DPY_AREA); most SPI controllers refresh the whole panel from RAM." */
+#define OD_DRIVE_MODE_FLAG_FAST      (1u << 2) /* @doc "takes a RECT with a differential waveform (DU, A2, fast LUTs) that draws against the prior. A sequence mode streams the rectangle's old plane, then its new plane, and its sequence makes old == new outside the window, so a whole-panel refresh leaves the rest alone. On a built-in controller (0xB3) no old plane is sent: the controller's record of the glass is used, and asked for when lost (protocol 0x0085 THE ASK); there FAST also marks a whole-frame write as needing that record." */
+
+/* display_mode lut_slot[] on a display_controller (0xB3) display (since 2.9). */
+#define OD_DRIVE_NATIVE_LOAD_STATE   0xFEu /* @doc "lut_slot[0]: draw nothing; the frame becomes the controller's record of what the glass shows (sent when the device asks, protocol 0x0085 THE ASK)." */
+#define OD_DRIVE_NATIVE_NONE         0xFFu /* @doc "lut_slot[1]: no waveform before lut_slot[0]." */
+
+/** @struct DisplayLutHead  @packet 0xAF  @repeatable max=8  @since 1.6
+ *  @doc "HEAD of a display_lut packet: one waveform slot AT ITS REAL SIZE
+ *  (an SSD16xx waveform is ~70-110 B; UC8151-class ~535 B -- no fixed-body
+ *  padding). Body = this 4-byte head + data[SinglePacketHeaderEx.length - 4].
+ *  A slot failing crc16 is treated as ABSENT, not as garbage: a corrupt or
+ *  half-written waveform degrades to 'no custom waveform' rather than driving
+ *  the panel with noise. Stream the waveform at the length the panel's
+ *  register holds -- NEVER trim trailing idle bytes (fewer bytes than the
+ *  register leaves stale data in the tail)." */
+struct DisplayLutHead {
+    uint8_t  instance_number; /**< @doc "display instance this slot belongs to." */
+    uint8_t  lut_slot;        /**< @doc "bits 3..0 (OD_LUT_SLOT_ID_MASK): slot id referenced by display_mode.lut_slot[]. Bit 7 (OD_LUT_SLOT_COMPRESSED): data[] is a raw DEFLATE stream (RFC 1951, window at most 1024 B) of the waveform. Bits 6..4 reserved, must be 0; a slot with any of them set is ignored." */
+    uint16_t crc16;           /**< @endian le @doc "CRC16-CCITT (poly OD_CONFIG_CRC_POLY, init OD_CONFIG_CRC_INIT) over the data[] tail as stored (the compressed bytes when bit 7 is set)." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct DisplayLutHead) == 4, "DisplayLutHead wire size");
+
+/* display_lut.lut_slot @bits DisplayLutSlot (since 2.8; bit 7 in use since firmware 3.0). */
+#define OD_LUT_SLOT_COMPRESSED      (1u << 7) /* @doc "data[] is a raw DEFLATE stream (window <= 1024 B)." */
+#define OD_LUT_SLOT_ID_MASK         0x0Fu     /* @doc "slot id." */
+
+/** @struct DisplayCalibrationHead  @packet 0xB0  @repeatable max=32  @since 1.6
+ *  @doc "HEAD of a display_calibration packet: the renderable palette of one
+ *  mode -- a multi-pass mode, or (since 2.10) a single-pass mode whose frame
+ *  codes have a measured appearance that replaces the host's built-in palette
+ *  for that scheme. Body = this 4-byte head + entry_count repetitions of
+ *  DisplayCalibrationEntry (8 B each). HOST-ONLY: the device skips this packet;
+ *  it exists so a host image pipeline can quantise against real measured
+ *  colour. Encoding and measurement live in ONE packet deliberately: a
+ *  measurement whose codes are unknown cannot be reproduced, and codes with no
+ *  measurement cannot be chosen between." */
+struct DisplayCalibrationHead {
+    uint8_t  instance_number; /**< @doc "display instance." */
+    uint8_t  mode_index;      /**< @doc "display_mode this palette belongs to." */
+    uint8_t  cal_flags;       /**< @bits DriveCalFlags @doc "bit0 = measured on this unit." */
+    uint8_t  entry_count;     /**< @min 1 @max 32 @doc "number of DisplayCalibrationEntry records following (e.g. 17 for 16 greys + red)." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct DisplayCalibrationHead) == 4, "DisplayCalibrationHead wire size");
+
+/** @struct DisplayCalibrationEntry  @since 1.6
+ *  @doc "One palette entry: the per-pass panel codes that produce a colour,
+ *  plus its measured CIELAB. codes are PANEL codes, already past code_map --
+ *  do NOT apply display_panel.code_map to them (doing so swaps yellow and red
+ *  on BWRY glass)." */
+struct DisplayCalibrationEntry {
+    uint16_t codes;           /**< @endian le @doc "packed panel codes, LSB-first: 2-bit codes with pass p in bits [2p+1:2p] (16 bits cover the 8-pass maximum), or, when cal_flags has OD_DRIVE_CAL_FLAG_CODES_3BIT, 3-bit codes with pass p in bits [3p+2:3p] (at most 5 passes; bit 15 zero), or, when cal_flags has OD_DRIVE_CAL_FLAG_CODES_4BIT (since 2.10), 4-bit codes with pass p in bits [4p+3:4p] (at most 4 passes)." */
+    uint16_t lab_l;           /**< @endian le @doc "CIELAB L* x100, SIGNED int16 two's complement." */
+    uint16_t lab_a;           /**< @endian le @doc "CIELAB a* x100, SIGNED int16 two's complement." */
+    uint16_t lab_b;           /**< @endian le @doc "CIELAB b* x100, SIGNED int16 two's complement." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct DisplayCalibrationEntry) == 8, "DisplayCalibrationEntry wire size");
+
+/** @struct DisplayPanelHead  @packet 0xB1  @repeatable max=4  @since 1.6
+ *  @doc "HEAD of a display_panel packet: per-panel drive properties that were
+ *  NEVER on the wire before -- 0x20 carries busy_pin but says nothing about
+ *  whether that pin can be BELIEVED (the 4.2 inch GDEM042F52 asserts busy from
+ *  power-up and never releases after refresh; polling it stalls forever).
+ *  Without this packet a config-driven driver is unimplementable. Body = this
+ *  13-byte head + sleep_seq[sleep_seq_len] (same step/escape encoding as
+ *  display_mode.seq)." */
+struct DisplayPanelHead {
+    uint8_t  instance_number;     /**< @doc "display instance this describes." */
+    uint8_t  panel_flags;         /**< @bits DisplayPanelFlags @doc "BUSY trust + waveform support." */
+    uint8_t  busy_idle_level;     /**< @min 0 @max 1 @doc "pin level meaning not-busy (UC81xx idles high, SSD16xx low)." */
+    uint16_t busy_timeout_ms;     /**< @endian le @unit ms @doc "poll ceiling when BUSY is usable." */
+    uint16_t busy_fixed_delay_ms; /**< @endian le @unit ms @doc "blind wait when it is not (OD_PANEL_FLAG_BUSY_USABLE clear)." */
+    uint8_t  code_map[4];         /**< @doc "logical colour index -> panel 2-bit code, for the 4-colour path. NEVER apply to display_calibration codes (already panel codes)." */
+    uint8_t  mode_count;          /**< @doc "how many display_mode packets belong to this display." */
+    uint8_t  sleep_seq_len;       /**< @doc "byte length of the sleep_seq[] tail; 0 = no sleep sequence." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct DisplayPanelHead) == 13, "DisplayPanelHead wire size");
+
+/* ==========================================================================
+ * 0xB2  ACTION TABLE  (length-prefixed range, SinglePacketHeaderEx)
+ * ==========================================================================
+ * Trigger -> ordered effects, run by the DEVICE with no host connected (flash
+ * an LED on a button press, show a stored image when the temperature leaves a
+ * window). Not a VM: no jumps, loops or conditionals, so a table's worst-case
+ * run time is step_count x 2.55 s by inspection.
+ *
+ * BODY = a concatenation of entries, each ActionEntryHead (6 B) followed by
+ * step_count ActionStep records (4 B). Multi-byte fields little-endian. Total
+ * body length travels in SinglePacketHeaderEx.length.
+ *
+ * RULES
+ *  1. SINGLETON. A config carries AT MOST ONE 0xB2. The device resolves the
+ *     packet by FIRST match, so a second 0xB2 is legal on the wire, silent,
+ *     and useless: the device keeps running the first and CMD_ACTION_INFO
+ *     (0x004C) describes only that one. A client that replaces the table MUST
+ *     remove the existing 0xB2 and write exactly one -- never append. (A
+ *     host that round-trips unknown 0x80+ packets verbatim and then adds a new
+ *     table hits exactly this.)
+ *  2. STRUCTURAL FAULTS STOP THE WALK. An entry whose entry_len < 6, runs past
+ *     the body, differs from 6 + 4*step_count, or whose step_count exceeds
+ *     OD_ACTION_STEPS_MAX is REJECTED, and NO entry after it is read (one bad
+ *     entry_len desynchronises everything that follows). Fewer than 6 bytes
+ *     left at the end are ignored. Writers MUST emit entry_len = 6 + 4*steps.
+ *  3. UNKNOWN IS NOT BROKEN. An entry whose trigger or any step's effect this
+ *     build does not know -- or cannot perform here (e.g. BUZZER on a board
+ *     without one, TEMP_* with no temperature source) -- is ACCEPTED, kept,
+ *     and counted INACTIVE: it never runs on this build, but a firmware that
+ *     learns it starts running it with no config rewrite.
+ *  4. MATCHING. An event (trigger, arg) starts the FIRST entry that is ENABLED,
+ *     has that trigger, and whose trigger_arg is 0 ("any") or EQUALS arg.
+ *     Equality, not a mask test. An entry with step_count 0 never runs.
+ *  5. ONE AT A TIME. An event arriving while a sequence runs is DROPPED, not
+ *     queued. Events are recorded at the edge and started from the main loop.
+ *  6. The ENABLED bit is read LIVE before every step: a config write that
+ *     clears it stops a sequence already running.
+ *  7. Each step runs its effect, then waits delay_cs x 10 ms. Every step yields
+ *     to the main loop, even with delay 0.
+ *  8. TEMP_ENTER / TEMP_EXIT are EDGES, not levels; the first temperature
+ *     sample after boot or a config write only sets the baseline.
+ * Implementation notes (Firmware_Unified efr32bg22-slc, the only executor):
+ * temperature is the DIE sensor polled every 2 s with NO hysteresis, so a
+ * reading dithering at a window edge fires repeatedly; and the inside/outside
+ * edge state is shared by all temperature entries, so only one window per
+ * table behaves correctly. Both are recorded firmware defects, not contract.
+ * ========================================================================== */
+
+/** @enum ActionTrigger  @width 1
+ *  @doc "ActionEntryHead.trigger: the event that starts an entry, and what its
+ *  trigger_arg means for it." */
+enum ActionTrigger {
+    OD_ACTION_TRIG_NONE         = 0, /**< @doc "never fires; such an entry counts as INACTIVE." */
+    OD_ACTION_TRIG_BOOT         = 1, /**< @doc "once, after the stack is up. arg unused (0)." */
+    OD_ACTION_TRIG_BUTTON_PRESS = 2, /**< @doc "physical button press edge. arg = (1 << button_id), button_id as reported in the MSD button byte (instance*8 + input bit, 0..7); 0 = any button. Matched by EQUALITY: one bit per entry, not a multi-button mask." */
+    OD_ACTION_TRIG_BUTTON_LONG  = 3, /**< @doc "button held. arg = hold time in centiseconds. RESERVED: no firmware emits this event yet." */
+    OD_ACTION_TRIG_NFC_FIELD    = 4, /**< @doc "NFC field-detect rising edge. arg unused (0)." */
+    OD_ACTION_TRIG_HOST         = 5, /**< @doc "fired by CMD_ACTION_FIRE (0x004D). arg = host_id (low byte only; the opcode carries one byte), 0 = any." */
+    OD_ACTION_TRIG_TEMP_ENTER   = 6, /**< @doc "temperature moved from outside to inside a window. arg low byte = min C, high byte = max C, both SIGNED int8, inclusive." */
+    OD_ACTION_TRIG_TEMP_EXIT    = 7  /**< @doc "temperature moved from inside to outside the window; arg as TEMP_ENTER." */
+};
+
+/** @enum ActionEffect  @width 1
+ *  @doc "ActionStep.effect: what one step does before its delay." */
+enum ActionEffect {
+    OD_ACTION_EFF_NONE         = 0, /**< @doc "nothing; the step is a pure delay. arg0/arg1 unused." */
+    OD_ACTION_EFF_LED          = 1, /**< @doc "one short flash on LED instance 0. arg0 = colour/channel byte (LedFlashPattern.color1 encoding), arg1 = brightness 1..16 (0 -> 1, >16 -> 16)." */
+    OD_ACTION_EFF_LED_STOP     = 2, /**< @doc "stop LED instance 0. args unused." */
+    OD_ACTION_EFF_DISPLAY_SLOT = 3, /**< @doc "queue image-store slot arg0 for display, as CMD_FLASH_DISPLAY (0x004B) does; silently skipped if that request would NACK. arg1 unused." */
+    OD_ACTION_EFF_BUZZER       = 4  /**< @doc "play melody id arg0. INACTIVE on a board without a buzzer." */
+};
+
+/* Step ceiling per entry: entry_len is therefore at most 6 + 8*4 = 38 bytes. */
+#define OD_ACTION_STEPS_MAX            8u   /* @doc "maximum ActionEntryHead.step_count; more is a structural fault" */
+
+/* ActionEntryHead.flags @bits ActionEntryFlags (bits 1-7 reserved, write 0). */
+#define OD_ACTION_FLAG_ENABLED      (1u << 0) /* @doc "entry may fire; read live before every step, so clearing it stops a running sequence." */
+
+/** @struct ActionEntryHead  @packet 0xB2  @since 1.6
+ *  @doc "HEAD of one action-table entry. The 0xB2 body is a concatenation of
+ *  entries, each this 6-byte head + step_count x ActionStep. entry_len MUST be
+ *  6 + 4*step_count; see the 0xB2 section for the walk, match and singleton
+ *  rules." */
+struct ActionEntryHead {
+    uint8_t  entry_len;   /**< @doc "total bytes of this entry INCLUDING this head: 6 + 4*step_count (max 38)." */
+    uint8_t  trigger;     /**< @enum ActionTrigger @doc "event that starts this entry." */
+    uint16_t trigger_arg; /**< @endian le @doc "trigger-specific argument (see ActionTrigger); 0 = any for button/host." */
+    uint8_t  flags;       /**< @bits ActionEntryFlags @doc "bit0 = enabled." */
+    uint8_t  step_count;  /**< @max 8 @doc "number of ActionStep records following (<= OD_ACTION_STEPS_MAX)." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct ActionEntryHead) == 6, "ActionEntryHead wire size");
+
+/** @struct ActionStep  @since 1.6
+ *  @doc "One step of an action entry: run `effect`, then wait delay_cs
+ *  centiseconds (so one step waits at most 2.55 s)." */
+struct ActionStep {
+    uint8_t effect;   /**< @enum ActionEffect @doc "what this step does." */
+    uint8_t arg0;     /**< @doc "first effect argument (see ActionEffect)." */
+    uint8_t arg1;     /**< @doc "second effect argument (see ActionEffect)." */
+    uint8_t delay_cs; /**< @unit cs @doc "wait AFTER the effect, x10 ms (0..2550 ms)." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct ActionStep) == 4, "ActionStep wire size");
+
 /* ==========================================================================
  * SECTION 5 -- MESSAGE PAYLOAD STRUCTS  (fixed-size opcode payloads)
  * ==========================================================================
@@ -1225,6 +1859,57 @@ struct AuthProof {
     uint8_t mac[16];          /**< @doc "AES-CMAC(master_key, server_nonce || client_nonce || device_id)." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct AuthProof) == 32, "AuthProof wire size");
+
+/** @enum FlashSlotState  @width 1
+ *  @doc "FlashSlotRecord.state. A BIT LATTICE, not labels: NOR programming
+ *  only clears bits, so each state is reachable from the previous one without
+ *  an erase (FREE 0xFF -> WRITING 0xFE -> VALID 0xFC -> BAD 0x00). Any other
+ *  value is not displayable." */
+enum FlashSlotState {
+    OD_FLASH_SLOT_BAD     = 0x00, /**< @doc "marked unusable (reserved; current firmware never writes it)." */
+    OD_FLASH_SLOT_VALID   = 0xFC, /**< @doc "holds a complete frame; digest is its CRC-32." */
+    OD_FLASH_SLOT_WRITING = 0xFE, /**< @doc "a write started and never finished (torn or aborted); reusable as free." */
+    OD_FLASH_SLOT_FREE    = 0xFF  /**< @doc "erased / never written." */
+};
+
+/** @struct FlashInfoResponse  @message CMD_FLASH_INFO  @endian le
+ *  @doc "10-byte CMD_FLASH_INFO 0x0047 response DATA (device->host), after the
+ *  [status][echo] framing. When mounted = 0 the other fields are not
+ *  meaningful." */
+struct FlashInfoResponse {
+    uint8_t  mounted;     /**< @min 0 @max 1 @doc "1 = image store usable." */
+    uint8_t  slot_count;  /**< @max 32 @doc "number of slots (<= OD_FLASH_MAX_SLOTS)." */
+    uint32_t slot_stride; /**< @endian le @doc "bytes per slot, a whole number of 4 KiB sectors, INCLUDING the 32-byte slot header (max frame = slot_stride - 32)." */
+    uint32_t capacity;    /**< @endian le @doc "flash part size in bytes." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct FlashInfoResponse) == 10, "FlashInfoResponse wire size");
+
+/** @struct FlashSlotRecord  @message CMD_FLASH_LIST  @endian le
+ *  @doc "One 6-byte record of the CMD_FLASH_LIST 0x0048 response, which is
+ *  [count:1] then count of these (device->host)." */
+struct FlashSlotRecord {
+    uint8_t  index;  /**< @doc "slot index (0-based)." */
+    uint8_t  state;  /**< @enum FlashSlotState @doc "slot state." */
+    uint32_t digest; /**< @endian le @doc "CRC-32/ISO-HDLC (zlib.crc32) of the stored uncompressed frame; meaningful only when state = VALID (FREE reports 0, WRITING 0xFFFFFFFF)." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct FlashSlotRecord) == 6, "FlashSlotRecord wire size");
+
+/** @struct ActionInfoResponse  @message CMD_ACTION_INFO
+ *  @doc "8-byte CMD_ACTION_INFO 0x004C response DATA (device->host): load
+ *  statistics of the FIRST 0xB2 action table plus runner observability. All
+ *  counters reset on boot and on every config write. A reader of the
+ *  first 7 bytes is unaffected by `tables`." */
+struct ActionInfoResponse {
+    uint8_t entries;      /**< @doc "structurally valid entries loaded (= active + inactive)." */
+    uint8_t active;       /**< @doc "entries this build can run." */
+    uint8_t inactive;     /**< @doc "valid entries with an unknown or unperformable trigger/effect." */
+    uint8_t rejected;     /**< @doc "malformed entries skipped; each drops only itself and the walk continues." */
+    uint8_t last_trigger; /**< @enum ActionTrigger @doc "trigger that last started a sequence; 0 = none yet." */
+    uint8_t fire_count;   /**< @doc "sequences started, mod 256." */
+    uint8_t last_temp_c;  /**< @unit C @doc "latest temperature sample, SIGNED int8 two's complement; 0 before the first sample." */
+    uint8_t tables;       /**< @doc "number of 0xB2 packets in the config; only the first runs (> 1 means a host appended instead of replacing)." @since 2.6 */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct ActionInfoResponse) == 8, "ActionInfoResponse wire size");
 
 /* ==========================================================================
  * SECTION 6 -- BLE MANUFACTURER-SPECIFIC ADVERTISEMENT (MSD)

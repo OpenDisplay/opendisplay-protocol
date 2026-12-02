@@ -2067,8 +2067,10 @@ OD_STATIC_ASSERT(sizeof(struct MsdAdvertisement) == 16, "MsdAdvertisement wire s
 
 /** @enum WakeCause  @width 1  @since 2.16
  *  @doc "Why the device is awake (MsdWakeInfo.cause_flags bits 0-3). Fixed at
- *  boot for the whole wake window. Values 10-14 are reserved; a reader shows
- *  them as unknown." */
+ *  boot for the whole wake window. It describes the boot that is running: a
+ *  power-on that browns out while it starts up reports BROWNOUT, because the
+ *  brownout reset is what started this boot. Values 10-14 are reserved; a
+ *  reader shows them as unknown." */
 enum WakeCause {
     OD_WAKE_CAUSE_UNKNOWN      = 0,  /**< @doc "the target could not tell" */
     OD_WAKE_CAUSE_POWER_ON     = 1,  /**< @doc "cold power-on: battery in, USB plugged, power switch or rocker turned on" */

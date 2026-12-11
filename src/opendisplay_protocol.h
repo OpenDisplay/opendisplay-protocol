@@ -9,8 +9,8 @@
  *   image PIPE. A new engineer or an AI agent should be able to implement a
  *   fully-correct client from THIS FILE ALONE, without reading firmware.
  *
- *   OD_PROTOCOL_VERSION 2.9   (MAJOR.MINOR; see VERSIONING POLICY below)
- *   LAST CHANGED        2026-12-01
+ *   OD_PROTOCOL_VERSION 2.10  (MAJOR.MINOR; see VERSIONING POLICY below)
+ *   LAST CHANGED        2026-12-10
  *
  *   SECTION 11 defines OPENDISPLAY, the standard: the smallest feature set
  *   every display and every client supports. Everything else is an extension.
@@ -55,9 +55,62 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.9)
+ *   Unreleased (since 2.10)
  *     - Add each further wire-spec change here as it lands. On the next version
  *       bump, move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.10 (2026-12-10)  -- image store on an SD card; LIST paging
+ *     - ADDITIVE: the image-store commands 0x0047-0x004B may be backed by
+ *       files on an SD card (FAT) instead of raw flash slots. No new opcode,
+ *       status byte or slot state. CMD_FLASH_INFO from a card
+ *       store appends [backend:1] = OD_FLASH_BACKEND_SD_CARD, read by length;
+ *       absent = raw slots; unknown value = unknown store kind.
+ *       Further bytes are ignored. The file format (/OD/NNN.ODF, 24-byte
+ *       header + raw frame; OD_ODF_MAGIC, OD_ODF_HEADER_SIZE) is in the
+ *       family banner.
+ *     - ADDITIVE: every store has as many slots as fit, up to
+ *       OD_FLASH_SLOT_COUNT_MAX (240), indices 0x00-0xEF; raw slots stopped
+ *       at 32 before. 0xF0-0xFF are never slots, keeping slot ACKs clear
+ *       of session statuses 0xFE and 0xFF. OD_FLASH_MAX_SLOTS
+ *       (32) is now only the most records one CMD_FLASH_LIST reply carries.
+ *       The LIST request takes an optional [start:1] (absent = 0) and the
+ *       reply lists slots from there; firmware without it ignores the byte
+ *       and lists from slot 0. A short page before the reported end is
+ *       a read failure.
+ *     - ADDITIVE: CMD_FLASH_PRELOAD with slot 0xFF disarms the requesting
+ *       connection, including with no arm or no mounted store. Its ACK
+ *       is [0x00][0x4A].
+ *     - ADDITIVE: UPLOAD-START error OD_ERR_STORE_FAILED (0x0A, SECTION 4i)
+ *       refuses a full-frame START (0x0070 or 0x0080) that took a PRELOAD
+ *       arm when the slot cannot be opened. A host stops on any refusal
+ *       or a lost or malformed reply and sends a new PRELOAD before retry.
+ *       It disarms with PRELOAD 0xFF before returning to panel uploads.
+ *     - Raw slots may live in a partition of the chip's own flash (esp32-idf)
+ *       as well as in external SPI NOR; the wire bytes are the same.
+ *     - BEHAVIOUR, one answer on every target where efr32bg22-slc and
+ *       nordic-zephyr differed: CMD_FLASH_INFO with the store not mounted
+ *       reports 0 for slot_count, slot_stride and capacity (nordic-zephyr
+ *       sent its last probe values); CMD_FLASH_LIST while an upload is
+ *       being stored is refused with [0xFF][0x48] (efr32bg22-slc listed).
+ *     - BEHAVIOUR: CMD_FLASH_ERASE, CMD_FLASH_DISPLAY and CMD_FLASH_PRELOAD
+ *       always refuse with [0xFF][cmd_lo] on every target. This includes
+ *       CMD_FLASH_ERASE during a stored upload ([0xFF][0x49]). Slot ACKs
+ *       echo the index.
+ *     - BEHAVIOUR: a full-frame START takes its connection instance's arm
+ *       before replacing any transfer or preparing the START. Dispatcher
+ *       and session gate refusals and PIPE STARTs without flags or with
+ *       an unknown version leave the arm pending, as do transfer aborts.
+ *     - BEHAVIOUR: raw-slot FLASH_ERASE_ALL erases only slot headers.
+ *       Unclaim and factory reset erase the full store. A config write
+ *       aborts a stored upload, clears pending arms and
+ *       remounts the raw-slot store, including on efr32bg22-slc.
+ *     - Text brought in line with shipping firmware, 0x0047-0x004B: an
+ *       unrouted opcode is NACKed (not silent) from 3.3.2; the status bytes
+ *       are the standard 0x00 / 0xFF (the @conformance note is removed);
+ *       nordic-zephyr implements the store too; a PRELOAD arm also diverts a
+ *       PIPE full upload; the slot header is 32 or 256 bytes; a slot whose
+ *       upload failed need not read WRITING; a failed card upload deletes
+ *       its file. SECTION 4i gives the scope of the UPLOAD-START errors.
  *
  *   2.9  (2026-12-01)  -- the OpenDisplay standard; third-party firmware
  *     - NEW SECTION 11 -- OPENDISPLAY (THE STANDARD): the normative minimum for
@@ -437,8 +490,8 @@
  * when to bump which number. This marker describes the spec and is NOT sent on
  * the wire (the negotiated 0x0080 PIPE_VERSION is a separate field). */
 #define OD_PROTOCOL_VERSION_MAJOR      2u
-#define OD_PROTOCOL_VERSION_MINOR      9u
-#define OD_PROTOCOL_VERSION_STR        "2.9"
+#define OD_PROTOCOL_VERSION_MINOR      10u
+#define OD_PROTOCOL_VERSION_STR        "2.10"
 
 /* ==========================================================================
  * SECTION 1 -- COMMAND OPCODES (16-bit, big-endian on the wire)
@@ -653,9 +706,12 @@
  * IMAGE STORE + ACTION FAMILY  (0x0047 .. 0x004D)            @since 2.4
  *
  * Seven opcodes over two device-local subsystems that ship together:
- *   - an IMAGE STORE: fixed slots of panel-ready frames in external SPI NOR,
- *     so an image can be uploaded once and shown later -- by command
- *     (0x004B) or by an action -- with no host connected;
+ *   - an IMAGE STORE: numbered slots of panel-ready frames, so an image can
+ *     be uploaded once and shown later -- by command (0x004B) or by an
+ *     action -- with no host connected. Raw slots in flash (external SPI
+ *     NOR, or a partition of the chip's own flash) or (2.10) files on an SD
+ *     card; as many slots as fit, up to 240 (2.10; raw slots stopped at 32
+ *     before). A device has ONE store; 0x0047 says which kind;
  *   - an ACTION TABLE: config packet 0xB2 (ActionEntryHead/ActionStep in
  *     opendisplay_structs.h), trigger -> effect sequences the device runs
  *     locally. 0x004C/0x004D observe and exercise it.
@@ -665,40 +721,134 @@
  *     bare frame listed in its block, and the device reports no reason.
  *   - GATING is the ordinary session gate: with encryption enabled an
  *     unauthenticated caller gets RESP_AUTH_REQUIRED. None is plaintext-exempt.
- *   - A target without the store does not route these opcodes; they get that
- *     target's unknown-opcode treatment (on Firmware_Unified: NO reply at all,
- *     not a NACK). Hosts must time out rather than wait forever.
- *   - Slot indices are 0-based and < slot_count from 0x0047.
+ *   - A target without the store does not route these opcodes; they get the
+ *     unknown-opcode treatment: [0xFF][cmd_lo] from Firmware_Unified 3.3.2,
+ *     silence before. Detect the store with CMD_FLASH_INFO (0x0047).
+ *     Handle session / gate refusals first: store presence is unknown;
+ *     authenticate and probe again when admitted. [0x00][0x47] with at
+ *     least 10 data bytes means present. Only an admitted bare
+ *     [0xFF][0x47] or a timeout means absent.
+ *   - ERASE, DISPLAY and PRELOAD slot indices are 0-based and < slot_count
+ *     from 0x0047, within 0x00-0xEF. 0xF0-0xFF are reserved so slot ACKs
+ *     stay clear of plaintext session statuses 0xFE and 0xFF. The LIST
+ *     cursor, ERASE_ALL (0xFF) and PRELOAD disarm (0xFF) are exempt.
+ *     ERASE and DISPLAY ACKs and PRELOAD arm ACKs echo the index:
+ *     [0x00][cmd_lo][index]. The PRELOAD disarm ACK is [0x00][0x4A].
+ *     Application NACKs are [0xFF][cmd_lo]; gate refusals have 3 bytes.
  *   - DIGEST = CRC-32/ISO-HDLC (zlib.crc32: reflected poly 0xEDB88320, init
  *     and xorout 0xFFFFFFFF) over the slot's stored payload: the UNCOMPRESSED
  *     panel-ready frame (the device stores after inflating), so a host can
  *     predict it before uploading.
- * @conformance: the only implementation (Firmware_Unified efr32bg22-slc,
- *   targets/efr32bg22-slc/od_cmd_flash.c, at eb512a2) sends status 0x01 for
- *   ACK and 0x00 for NACK on all seven -- the INVERSE of this framing. That is
- *   a firmware defect, not the contract: a host following this file sees an
- *   unknown status (0x01) on success and would read 0x00-NACKs as ACKs.
+ * Targets with a store: efr32bg22-slc and nordic-zephyr (raw slots in SPI
+ * NOR), esp32-idf (2.10: raw slots in its own flash, or an SD card). The
+ * @targets lines below name only the first.
+ *
+ * CARD STORE (OD_FLASH_BACKEND_SD_CARD)                           @since 2.10
+ * Same commands and bytes as a raw-slot store; a slot is a file on the card.
+ *   - WHICH STORE: the card when the config has an active SD FlashConfig
+ *     record (opendisplay_structs.h), else the build's raw-slot store. Never
+ *     both, and no command names a store. A configured card that is missing
+ *     does not fall back to raw slots: the store reads not mounted.
+ *   - CARD: FAT16 or FAT32, with an MBR or no partition table. exFAT and GPT
+ *     cards are not usable. Every name is 8.3.
+ *   - FILE: slot N is /OD/NNN.ODF, NNN = N as three decimal digits, 000..239.
+ *     Little-endian; OD_ODF_HEADER_SIZE (24) header bytes, then the frame:
+ *       [0]  magic:4        4F 44 46 31 ("ODF1", OD_ODF_MAGIC)
+ *       [4]  pixel_width:2  [6]  pixel_height:2
+ *       [8]  part_width:2   [10] part_stride:2
+ *       [12] color_scheme   [13] frame_split   [14] frame_scan
+ *       [15] plane_invert   [16] pixel_pack    [17] row_order
+ *       [18] code_map       [19] zero (written 0, not checked)
+ *       [20] crc:4          DIGEST of the payload
+ *       [24] payload        one frame: the bytes of a mode-0 upload after
+ *                           inflating (SECTION 11.5)
+ *     Bytes 4..17 are display 0's DisplayConfig fields of those names, with
+ *     part_width and part_stride as EFFECTIVE values: with HALVES, a
+ *     part_width of 0 is written as pixel_width / 2 and a part_stride of 0
+ *     as that part_width; without HALVES both are 0. code_map is the
+ *     EFFECTIVE map of SECTION 11.6 for BWRY (colour -> code) and GRAY4
+ *     (level -> code), two bits per code: the code for value 0 in bits 1:0,
+ *     value 1 in bits 3:2, value 2 in bits 5:4, value 3 in bits 7:6
+ *     (identity = 0xE4). Every other scheme writes 0x00.
+ *   - A file FITS when the magic matches, bytes 4..18 equal the ones the
+ *     device would write and the file length is 24 + the frame size the
+ *     device's own full-frame START expects. No file = FREE; a file that
+ *     fits = VALID (digest = the crc field); any other file = BAD. The
+ *     payload is checked against crc when it is displayed, not when it is
+ *     listed (a raw-slot store does not check it at display). A BAD file is
+ *     never displayed.
+ *   - STORED UPLOAD: at the START that took the arm the device deletes the
+ *     slot's file, creates the new one and reserves its full length, all
+ *     before it answers the START; if any step fails the START is refused
+ *     (CMD_FLASH_PRELOAD). The frame is written as it arrives and the
+ *     header last; 0x73 follows only once the file is closed. A transfer
+ *     that fails or is aborted deletes the file. If deletion succeeds,
+ *     the slot reads FREE; otherwise whatever remains reads by the FITS
+ *     rule. After power loss or a card pulled mid-upload, a partial file
+ *     reads BAD by FITS and an absent file reads FREE.
+ *   - The device deletes a slot's file only on CMD_FLASH_ERASE, at the START
+ *     of an upload armed for that slot and when it fails or is aborted
+ *     (STORED UPLOAD). A config write aborts any stored upload first.
+ *     Other files stay; files that no longer fit read BAD. Unclaim /
+ *     factory reset deletes every /OD/NNN.ODF, as FLASH_ERASE_ALL does, and
+ *     then /OD if empty; a card that is not inserted at that moment keeps
+ *     its images. The device never formats a card and never touches other
+ *     files.
+ *   - A card is removable and NOT encrypted: whoever holds it can read or
+ *     replace the images. The device opens it afresh for each command, so
+ *     every reply describes the card in the socket at that moment; only
+ *     while an upload is being stored does it stay open, from that START to
+ *     the end of the transfer. It may be written on a PC, with the names
+ *     and layout above.
  * -------------------------------------------------------------------------- */
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x0047   @name: CMD_FLASH_INFO   @dir: host->device
  * @request:  [0x00][0x47]  (no payload; extra bytes ignored)
  * @response: [0x00][0x47][mounted:1][slot_count:1][slot_stride:4 LE][capacity:4 LE]
- *            (12 bytes; data layout = FlashInfoResponse, opendisplay_structs.h)
+ *            (Fixed data layout: FlashInfoResponse, opendisplay_structs.h)
+ *            Accept 12 bytes or more. Byte 12, if present, is the backend
+ *            kind (@since 2.10); ignore further bytes.
  *              mounted     = 1 when the store is usable, 0 otherwise (no
  *                            flash fitted / probe failed / payload does not fit).
- *              slot_count  = number of slots (<= OD_FLASH_MAX_SLOTS).
+ *              slot_count  = number of slots: as many as fit, at most
+ *                            OD_FLASH_SLOT_COUNT_MAX (240) (2.10; before it
+ *                            at most OD_FLASH_MAX_SLOTS, 32).
  *              slot_stride = bytes per slot, a whole number of 4 KiB sectors;
- *                            includes a 32-byte slot header, so the largest
- *                            storable frame is slot_stride - 32.
+ *                            includes the store's slot header: 32 bytes on
+ *                            efr32bg22-slc and esp32-idf, 256 on nRF52840.
+ *                            The largest storable frame is slot_stride minus
+ *                            that header; a host takes "the display's frame
+ *                            fits" from the device accepting the upload, not
+ *                            from arithmetic.
  *              capacity    = flash part size in bytes.
- *            When mounted = 0 the other three fields are NOT meaningful (they
- *            may hold partial probe results) and every other store opcode
- *            fails.
+ *                            (esp32-idf raw slots: the partition's size.)
+ *              backend     = absent: raw slots; OD_FLASH_BACKEND_SD_CARD
+ *                            (1): card. Other values: unknown store kind,
+ *                            store present. Card: mounted = 1 when it can
+ *                            be read and written and slot_count is at least 1
+ *                            (from the volume's size, not its free space);
+ *                            a socket with no usable card reports
+ *                            mounted = 0, still with the backend byte.
+ *                            slot_stride = frame size + 32, rounded up to
+ *                            4096: a sizing unit, the file is 24 + frame
+ *                            size. capacity = volume size in bytes,
+ *                            0xFFFFFFFF if larger. slot_count
+ *                            = volume size / slot_stride, at most 240: the
+ *                            ADDRESSABLE range. FAT allocation and other
+ *                            files can fill the volume first; a START that
+ *                            then finds no room is refused
+ *                            (OD_ERR_STORE_FAILED).
+ *            When mounted = 0, slot_count, slot_stride and capacity are 0
+ *            (2.10). LIST, ERASE, DISPLAY and PRELOAD arm requests fail;
+ *            PRELOAD disarm is accepted.
  * @errors:   none -- always ACKs, including with no flash fitted.
  * @state:    the store is sized for the CURRENT display geometry. A config that
  *            changes the panel (width/height/colour scheme) reformats it at the
- *            next mount, dropping every slot.
+ *            next mount, dropping every slot. A config write aborts any
+ *            stored upload before mounting the raw store. On esp32-idf
+ *            a frame layout or code map change also drops the raw slots.
+ *            Committed card files stay.
  * @targets:  Unified (efr32bg22-slc, built with OD_CAP_IMGSTORE)
  *            (NOT Firmware, NOT NRF54, NOT Silabs, NOT NRF52811)
  * @since:    2.4
@@ -707,19 +857,31 @@
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x0048   @name: CMD_FLASH_LIST   @dir: host->device
- * @request:  [0x00][0x48]  (no payload)
+ * @request:  [0x00][0x48]  or  [0x00][0x48][start:1]  (start @since 2.10)
+ *            start = first slot to list; absent = 0. Firmware older than
+ *            2.10 ignores it and lists from slot 0. Further bytes are ignored.
  * @response: [0x00][0x48][count:1] then count x 6-byte FlashSlotRecord:
  *              [index:1][state:1][digest:4 LE]
- *            Records are slots 0..count-1 in order. count == slot_count unless
- *            a flash read failed mid-walk, which TRUNCATES the list -- do not
- *            assume the two are equal. <= 3 + 32*6 = 195 bytes: one frame.
+ *            Records are slots start, start+1, ... in order, each with its
+ *            own index. count = slot_count - start, at most
+ *            OD_FLASH_MAX_SLOTS (32) and 0 when start >= slot_count; a read
+ *            failure mid-walk TRUNCATES the list. <= 3 + 32*6 = 195 bytes:
+ *            one frame.
+ *            PAGING (2.10: any store may have over 32 slots): take slot_count
+ *            from 0x0047 and advance start by 32 until the next start is
+ *            >= slot_count. A page with fewer than min(32, slot_count -
+ *            start) records when start < slot_count is a read failure.
  *              state  = FlashSlotState (opendisplay_structs.h): 0xFF FREE,
  *                       0xFE WRITING (torn/aborted write, reusable as free),
- *                       0xFC VALID, 0x00 BAD. Any other value: not displayable.
+ *                       0xFC VALID, 0x00 BAD. Only VALID can be displayed.
+ *                       A card store reports only FREE, VALID and BAD; BAD =
+ *                       the slot holds a file that does not fit this display.
  *              digest = see DIGEST in the family banner; meaningful ONLY for
  *                       VALID. A FREE slot reports 0x00000000, a WRITING slot
  *                       0xFFFFFFFF.
- * @errors:   [0xFF][0x48] when the store is not mounted.
+ * @errors:   [0xFF][0x48] when the store is not mounted (card store: no
+ *            usable card), or while an upload is being stored (2.10: on
+ *            every target; before it efr32bg22-slc listed).
  * @targets:  Unified (efr32bg22-slc, OD_CAP_IMGSTORE)
  * @since:    2.4
  * -------------------------------------------------------------------------- */
@@ -730,14 +892,22 @@
  * @request:  [0x00][0x49][index:1]   index = FLASH_ERASE_ALL (0xFF) erases
  *            every slot.
  * @response: [0x00][0x49][index:1]
- * @errors:   [0xFF][0x49][index:1]  store not mounted, index >= slot_count,
- *                                   a store write (PRELOAD upload) in progress,
- *                                   or a flash erase failure.
- *            [0xFF][0x49]           empty payload.
- * @timing:   BLOCKING inside the handler: one 4 KiB sector erase (tens of ms)
- *            per slot_stride/4096 sectors, per slot. FLASH_ERASE_ALL on a full
- *            part takes seconds; size the ACK timeout for it. An ERASE_ALL that
- *            fails part-way leaves the earlier slots erased.
+ *            Card store: deletes the slot's file whatever it holds (a FREE
+ *            slot ACKs); FLASH_ERASE_ALL deletes every /OD/NNN.ODF.
+ * @errors:   [0xFF][0x49] on every refusal: empty payload, store not
+ *            mounted, invalid slot index, stored upload in progress, or
+ *            erase or file deletion failure.
+ *            Before 2.10 most refusals were [0xFF][0x49][index].
+ *            Index 0 is indistinguishable from SEC2 code 0x00.
+ * @timing:   BLOCKING. Raw single-slot ERASE erases the full stride.
+ *            From INFO, wait max(10 s, slot_stride/4096 x 0.4 s + 20 s).
+ *            Raw FLASH_ERASE_ALL erases one 4 KiB header sector per slot.
+ *            From INFO, wait slot_count x 0.4 s + 20 s (96 s of erase
+ *            time at 240 slots, plus 20 s overhead).
+ *            Unclaim and factory reset erase the whole raw-store region,
+ *            even when unmounted. Size the card ACK timeout for file
+ *            deletion latency. On partial failure, earlier slots stay
+ *            erased.
  * @collision: the ERASE_ALL ACK [0x00][0x49][0xFF] is byte-identical to the
  *            session gate's plaintext refusal frame [0x00][cmd_lo][0xFF]
  *            (decrypt / integrity failure). Inside a live session the real ACK
@@ -752,34 +922,95 @@
 /* CMD_FLASH_ERASE index sentinel (request byte 2). */
 #define FLASH_ERASE_ALL                0xFFu
 
-/* Image-store slot ceiling: slot_count never exceeds this, which is what keeps
- * a CMD_FLASH_LIST response inside one frame (3 + 32*6 = 195 bytes). */
+/* Most records in one CMD_FLASH_LIST reply, which keeps the reply inside one
+ * frame (3 + 32*6 = 195 bytes). Before 2.10 also the slot ceiling. */
 #define OD_FLASH_MAX_SLOTS             32u
+
+/* Slot ceiling of every store (@since 2.10): indices 0x00-0xEF. 0xF0-0xFF are
+ * never slots, keeping slot ACKs clear of plaintext session statuses 0xFE
+ * and 0xFF. ERASE_ALL and PRELOAD disarm use 0xFF. A store has as many
+ * slots as fit, up to this. */
+#define OD_FLASH_SLOT_COUNT_MAX        240u
+
+/* CMD_FLASH_INFO backend byte (reply byte 12), sent only by an SD-card store:
+ * files on a removable card, not encrypted. Absent = raw slots. @since 2.10 */
+#define OD_FLASH_BACKEND_SD_CARD       1u
+
+/* Stored image file /OD/NNN.ODF (family banner, CARD STORE). The magic is
+ * the file bytes 4F 44 46 31, "ODF1", read little-endian. @since 2.10 */
+#define OD_ODF_MAGIC                   0x3146444Fu
+#define OD_ODF_HEADER_SIZE             24u
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x004A   @name: CMD_FLASH_PRELOAD   @dir: host->device
- * @request:  [0x00][0x4A][slot:1]
- * @response: [0x00][0x4A][slot:1]   the slot is ARMED (nothing written yet).
- * @errors:   [0xFF][0x4A]  empty payload, store not mounted, or
- *                          slot >= slot_count.
- * @state:    ARMS a one-shot divert: the NEXT CMD_DIRECT_WRITE_START (0x0070)
- *            full-frame upload is written to `slot` INSTEAD of the panel. The
- *            panel is never powered or refreshed. The upload is an ordinary
- *            direct write in every other respect (0x0071 DATA, 0x0072 END,
- *            compression allowed -- the INFLATED frame is stored).
+ * @request:  [0x00][0x4A][slot:1]   0xFF disarms (@since 2.10).
+ * @response: [0x00][0x4A][slot:1]   slot armed.
+ *            [0x00][0x4A]           disarm ACK.
+ * @errors:   [0xFF][0x4A] for an empty payload, or an arm request with an
+ *            invalid slot index or no mounted store.
+ *            [0xFF][0x4A] to a disarm means firmware before 2.10 or no
+ *            store. Any arm may still stand. On old nordic-zephyr an arm
+ *            can survive disconnect; a full START or an abort clears it.
+ * @state:    ARMS a one-shot divert on the requesting connection instance
+ *            (a reconnect is a new connection even on a reused handle).
+ *            Its next full-frame START writes to the slot instead of the
+ *            panel. DATA and END carry the frame; compression is allowed
+ *            and the inflated frame is stored.
+ *            Slot 0xFF clears this instance's arm, even with no pending
+ *            arm or no mounted store. Disarm changes only the arm and
+ *            also probes for a 2.10 store: raw INFO is identical to 2.9.
  *              - The slot is erased at that START, so its old content is gone
  *                even if the upload then fails.
- *              - The END's completion notification reports the STORE:
- *                RESP_DIRECT_WRITE_REFRESH_SUCCESS (0x73) = slot committed
- *                VALID; RESP_DIRECT_WRITE_REFRESH_TIMEOUT (0x74) = it did not
- *                (e.g. fewer bytes than declared; the slot is left WRITING).
- *              - The arm is consumed by that START and cleared by any transfer
- *                abort, including a disconnect. A second PRELOAD re-arms (last
- *                one wins).
- *              - It applies ONLY to 0x0070. CMD_DRIVE_WRITE_START (0x0085) and
- *                partial writes are displayed normally and do NOT consume it.
+ *              - A DATA or END refusal before completion (e.g. a short
+ *                stream or inflate error) ends the upload without a commit
+ *                or 0x73 / 0x74. Plain Direct DATA clips excess bytes.
+ *                A card store cleans up as described under STORED UPLOAD.
+ *              - After END is accepted, a completion notification reports
+ *                the STORE: RESP_DIRECT_WRITE_REFRESH_SUCCESS (0x73) = slot
+ *                committed VALID (card store: file written and closed);
+ *                RESP_DIRECT_WRITE_REFRESH_TIMEOUT (0x74) = it did not
+ *                (the commit failed: a flash, card write or close error). The
+ *                slot then reads FREE or WRITING on raw slots. On a card,
+ *                see the STORED UPLOAD cleanup rule. The slot can be reused.
+ *              - No 0x73 / 0x74 by the completion timeout, or [0xFF][0x72]
+ *                after [0x00][0x72] (Direct) or [0xFF][0x82] after
+ *                [0x00][0x82] (PIPE), means not stored. Confirm with LIST.
+ *              - A full-frame 0x0070 or 0x0080 START takes its instance's
+ *                arm first, before replacement, preparation or refusal
+ *                in the START handler. A START refused by the dispatcher
+ *                or session gate leaves the arm pending, as does a PIPE
+ *                START with no flags byte or an unknown version.
+ *              - Only taking the arm, its connection closing, a config
+ *                write or explicit disarm clears it. Transfer aborts,
+ *                including a replacement abort, leave pending arms set.
+ *                A new PRELOAD on the same connection re-arms the slot.
+ *              - Partial writes, 0x0085 and device-initiated displays
+ *                leave arms pending.
+ *              - If the slot cannot be opened at that START (raw slots: a
+ *                flash error; card store: card removed, card full, write
+ *                error) nothing is stored and the START is refused with
+ *                OD_ERR_STORE_FAILED: [0xFF][0x70][0x0A][0x00] or
+ *                [0xFF][0x80][0x0A][0x00]. CMD_FLASH_INFO then
+ *                tells a missing card (mounted = 0) from a full or failing
+ *                one (mounted = 1).
+ *              - A host doing a stored upload STOPS when that START is
+ *                refused, whatever the reason, and when its reply is lost or
+ *                malformed: the arm may be spent, so falling back to another
+ *                upload path (PIPE to 0x0070, compressed to uncompressed)
+ *                could draw the image instead of storing it. A retry sends
+ *                PRELOAD again first. After any refused, lost or
+ *                malformed armed START, or when abandoning a stored
+ *                upload, send PRELOAD 0xFF before any panel upload on
+ *                that connection.
  *            The slot records the configured panel width/height/colour scheme,
  *            which 0x004B later checks.
+ * @timing:   An armed Direct or PIPE START blocks for one full slot erase
+ *            or one card file reservation before it replies. From INFO,
+ *            wait max(10 s, slot_stride/4096 x 0.4 s + 20 s). The budget
+ *            covers raw erase or card f_lseek and handler overhead.
+ *            Allow 130 s after the END ACK for store completion. Commit
+ *            writes the slot header or writes the file header and closes
+ *            the file.
  * @targets:  Unified (efr32bg22-slc, OD_CAP_IMGSTORE)
  * @since:    2.4
  * -------------------------------------------------------------------------- */
@@ -792,11 +1023,13 @@
  *            refresh starts. A full refresh (10-20 s and more) runs afterwards
  *            from the device's main loop. NO completion notification follows,
  *            and a failure during that refresh is not reported.
- * @errors:   [0xFF][0x4B][slot:1]  slot not VALID; slot recorded for a
- *                                  different width/height/colour scheme than
- *                                  the configured display; no display
- *                                  configured; or a transfer is in progress.
- *            [0xFF][0x4B]          empty payload.
+ * @errors:   [0xFF][0x4B] on every refusal: empty payload, invalid slot
+ *            index, slot not VALID, slot recorded for another display
+ *            geometry or colour scheme, no display configured, or a
+ *            transfer in progress. Card store: a missing or BAD file,
+ *            or no usable card, is also refused.
+ *            Before 2.10 most refusals were [0xFF][0x4B][index].
+ *            Index 0 is indistinguishable from SEC2 code 0x00.
  * @state:    one pending display at a time: a second request before the queued
  *            one starts replaces it. The display effect of an action (0xB2
  *            OD_ACTION_EFF_DISPLAY_SLOT) goes through the same queue.
@@ -1187,7 +1420,10 @@
  *            COMPRESSED:   [0x00][0x70][uncompressed_size:4 LE][first zlib bytes...]
  *              -> remaining zlib bytes stream via CMD_DIRECT_WRITE_DATA (0x71).
  * @response: [0x00][0x70] (RESP_DIRECT_WRITE_START_ACK) on accept.
- * @errors:   [0xFF][0x70] (RESP_DIRECT_WRITE_ERROR path) on setup failure.
+ * @errors:   [0xFF][0x70] (RESP_DIRECT_WRITE_ERROR path) on setup failure;
+ *            [0xFF][0x70][err][0x00] with an UPLOAD-START error of SECTION
+ *            4i, among them OD_ERR_STORE_FAILED (0x0A, @since 2.10) when a
+ *            PRELOAD-armed slot cannot be opened (see 0x004A).
  * @state:    begins a full-frame image session; a new START aborts any prior one.
  * @limits:   START plaintext <= 200 bytes (encrypted: fit within 154 budget).
  * @targets:  Firmware | NRF54 | Silabs | NRF52811
@@ -1211,18 +1447,20 @@
  * @request:  [0x00][0x72][refresh:1]  (+ optional [new_etag:4 BE]; presence by
  *            length). refresh: 0=FULL, 1=FAST/PARTIAL. The refresh byte is
  *            optional too: a bare [0x00][0x72] means refresh 0 (2.9).
- * @response: [0x00][0x72] (RESP_DIRECT_WRITE_END_ACK, data complete) THEN an
- *            unsolicited refresh notification:
- *              [0x00][0x73] RESP_DIRECT_WRITE_REFRESH_SUCCESS (refresh sequence
- *                           ran and BUSY released), or
- *              [0x00][0x74] RESP_DIRECT_WRITE_REFRESH_TIMEOUT (refresh timed out).
- *            Neither proves that anything was drawn: no target can tell whether a
- *            panel is attached, and with none BUSY reads idle, so the ACKs and 0x73
- *            arrive as for a real panel. The same holds for every upload path
- *            (0x0076 partial, 0x0080 PIPE, 0x0085 drive write).
- *            [0xFF][0x72] if the transfer was incomplete (missing bytes / zlib flush).
- * @errors:   NACK on incompleteness; refresh reported via 0x73/0x74.
- * @state:    finalizes the 0x70 session and triggers the panel refresh.
+ * @response: [0x00][0x72] (RESP_DIRECT_WRITE_END_ACK, data complete).
+ *            For a panel write, completion notifications are:
+ *              [0x00][0x73] RESP_DIRECT_WRITE_REFRESH_SUCCESS (refresh ran
+ *                           and BUSY released), or
+ *              [0x00][0x74] RESP_DIRECT_WRITE_REFRESH_TIMEOUT (timed out).
+ *            With no panel attached BUSY reads idle, so the ACKs and 0x73
+ *            arrive as for a real panel. This also applies to panel writes
+ *            via 0x0076 partial, 0x0080 PIPE and 0x0085 drive write.
+ *            For a stored upload, 0x73 / 0x74 report the store commit.
+ *            See CMD_FLASH_PRELOAD (0x004A) for completion timeout.
+ * @errors:   [0xFF][0x72] if incomplete (missing bytes / zlib flush) or if
+ *            completion fails to start after the ACK.
+ * @state:    Finalizes the 0x70 session and refreshes the panel or commits
+ *            the slot, as selected by CMD_FLASH_PRELOAD.
  * @limits:   -
  * @targets:  Firmware | NRF54 | Silabs | NRF52811
  * -------------------------------------------------------------------------- */
@@ -1306,6 +1544,10 @@
  *              0x05 OD_ERR_PIPE_START_ETAG_MISMATCH        (partial),
  *              0x06 OD_ERR_PIPE_START_PARTIAL_UNSUPPORTED,
  *              0x07 OD_ERR_PIPE_START_RECT_INVALID          (partial).
+ *            Also the UPLOAD-START errors of SECTION 4i in the same frame:
+ *              0x08 OD_ERR_NEEDS_MIGRATION,
+ *              0x0A OD_ERR_STORE_FAILED  (full, PRELOAD-armed: the slot
+ *                   cannot be opened; see 0x004A. @since 2.10).
  *            (0x04 unused.) See SECTION 4; do NOT emit OD_ERR_PARTIAL_* here --
  *            0x03/0x05/0x06/0x07 mean different things in the two namespaces.
  * @state:    a new START aborts any in-flight transfer; seq resets to 0.
@@ -1684,18 +1926,20 @@
  *   under a 0x76 NACK but OD_ERR_PIPE_START_SIZE_MISMATCH under a 0x80 NACK.
  *
  * IMPLEMENTATION GUIDANCE (for firmware handlers adopting these constants)
- *   - A handler for CMD_PARTIAL_WRITE_START (0x76), and the 0x71/0x72 frames of
- *     that partial session, MUST emit ONLY OD_ERR_PARTIAL_* codes.
- *   - A handler for CMD_PIPE_WRITE_START (0x80) MUST emit ONLY
- *     OD_ERR_PIPE_START_* codes.
+ *   - CMD_PARTIAL_WRITE_START (0x76) MUST use only OD_ERR_PARTIAL_* or 4i
+ *     codes 0x08 / 0x09. Its DATA and END use OD_ERR_PARTIAL_* only.
+ *   - CMD_PIPE_WRITE_START (0x80) MUST use only OD_ERR_PIPE_START_* or
+ *     the 4i codes allowed for its mode. Only full PIPE START may emit
+ *     0x0A.
  *   - The NFC handler (CMD_NFC_ENDPOINT 0x83) MUST emit ONLY NFC_ERR_* codes
  *     (SECTION 5).
  *   - The CMD_POWER_OFF handler (0x52) MUST emit ONLY OD_ERR_POWER_OFF_*
  *     codes (SECTION 4d); the CMD_DEEP_SLEEP handler (0x53) ONLY
  *     OD_ERR_DEEP_SLEEP_* codes (SECTION 4c).
- *   A code from one namespace must NEVER appear in another handler's NACK. The
- *   overlapping raw byte values are intentional and safe ONLY because the echoed
- *   opcode scopes them -- pick the constant by which opcode you are answering.
+ *   Each handler MUST use only its own namespace and the UPLOAD-START
+ *   errors that 4i permits for its opcode and mode. Code 0x0A is only for
+ *   full-frame 0x0070 and full PIPE 0x0080 STARTs. The echoed opcode scopes
+ *   overlapping values.
  * --------------------------------------------------------------------------
  * 4a. PARTIAL-WRITE errors -- scope: CMD_PARTIAL_WRITE_START (0x76) and its
  *     0x71 DATA / 0x72 END frames.  NACK frame: [0xFF][0x76][err][0x00].
@@ -1769,11 +2013,14 @@
                                                 * see 0x0085 THE ASK (2.6) */
 
 /* --------------------------------------------------------------------------
- * 4h. UPLOAD-START errors -- scope: the START of CMD_DIRECT_WRITE_START
+ * 4i. UPLOAD-START errors -- scope: the START of CMD_DIRECT_WRITE_START
  *     (0x0070), CMD_PARTIAL_WRITE (0x0076) and PIPE (0x0080). The byte goes
  *     where each START's NACK puts its error: [0xFF][0x70][err][0x00],
- *     [0xFF][0x76][err][0x00] (4b namespace), [0xFF][0x80][err]... (4c).
- *     Both values are free in every one of those sets.
+ *     [0xFF][0x76][err][0x00] (4a namespace), [0xFF][0x80][err][0x00]
+ *     (4b). Codes 0x08 and 0x09 belong to this START namespace. Code 0x0A
+ *     applies only to full-frame 0x0070 and full PIPE 0x0080 STARTs. Partial
+ *     writes (0x0076 or partial PIPE 0x0080) and drive writes (0x0085) never
+ *     emit 0x0A.
  * -------------------------------------------------------------------------- */
 #define OD_ERR_NEEDS_MIGRATION         0x08u   /* config has no drive packets for the
                                                 * display (or mode 0 breaks the mode-0
@@ -1782,6 +2029,10 @@
                                                 * brought it up; transient, retry. Not
                                                 * sent by PIPE, which ACKs before the
                                                 * panel comes up */
+/* A PRELOAD-armed full-frame START whose slot cannot be opened (card missing
+ * or full, write error): nothing is stored, and the host stops (0x004A).
+ * @since 2.10 */
+#define OD_ERR_STORE_FAILED            0x0Au
 
 /* --------------------------------------------------------------------------
  * 4g. CONFIG-WRITE errors -- scope: CMD_CONFIG_WRITE (0x0041) and
@@ -2025,7 +2276,9 @@
  * AUTH_STATUS_NOT_CONFIG (unclaimed). Key derivation, the record rules and
  * the session lifetime: Firmware_Unified docs/SECURITY_V2.md sections 9-12.
  *
- * Record-layer NACKs travel inside a sealed D->H frame as [0xFF][cmd_lo][code].
+ * Record-layer NACKs travel inside a sealed D->H frame as
+ * [0xFF][cmd_lo][code]. The gate also sends code 0x00 when it cannot open
+ * a frame due to a crypto error or lack of room.
  * The claim-mode refusal is a dispatcher refusal like the 0xFE oversize one:
  * [0xFF][cmd_lo][0xFD], plaintext on an unclaimed device, sealed after a
  * claim. 0xF4 is reserved and never sent.
@@ -2131,9 +2384,10 @@
  *   SHOULD
  *   (1) Put the 16-bit UUID 03 03 46 24 in the scan response, and the name
  *       "OD" + 6 hex digits in the advertisement.
- *   (2) Refuse START with [0xFF][0x70][0x08][0x00] (needs drive data) and
- *       [0xFF][0x70][0x09][0x00] (panel busy) where they apply, else
- *       [0xFF][0x70].
+ *   (2) Refuse full-frame Direct START with [0xFF][0x70][0x08][0x00]
+ *       (needs drive data), [0xFF][0x70][0x09][0x00] (panel busy), or
+ *       [0xFF][0x70][0x0A][0x00] (armed slot cannot be opened; see
+ *       CMD_FLASH_PRELOAD) where they apply; otherwise [0xFF][0x70].
  *   (3) Answer an opcode it does not implement with [0xFF][cmd_lo].
  *   (4) Abort an upload that has received no DATA for 60 s.
  *   (5) Present a linear frame where the controller allows it; layout
@@ -2164,7 +2418,8 @@
  *       with a smaller MTU chunks at MTU - 5.
  *   (3) FLOW: one command per write, then wait for its reply. Time out on
  *       every wait, never wait forever. Minimum timeouts: START 10 s, each
- *       DATA 30 s, END 90 s, 0x73 / 0x74 after END 130 s.
+ *       DATA 30 s, END 90 s, panel 0x73 / 0x74 after END 130 s. See
+ *       CMD_FLASH_PRELOAD for armed START and store completion timeouts.
  *   (4) IDENTIFY with 0x0046. If old firmware answers [0xFF][0x46] or nothing
  *       within 2 s, carry on without it and treat the display as having no
  *       security unless MSD bits or a refusal frame say otherwise. With
@@ -2199,17 +2454,23 @@
  *  (10) SEND [0x00][0x70] (no payload unless compressing), then exactly the
  *       frame size in DATA chunks of at most 230 bytes on BLE or 4092 on LAN,
  *       then [0x00][0x72][0x00].
- *  (11) ACCEPT OLD-FIRMWARE VARIATIONS, and restart from START after any NACK
- *       to 0x70-0x72: a [0x00][0x72] in place of the last [0x00][0x71]
- *       (auto-END: send no END, wait for 0x73 / 0x74); a late [0x00][0x72]
- *       just before [0x00][0x73]. 0x73 means "the display reports a
- *       refresh"; claim no more than that.
+ *  (11) ACCEPT OLD-FIRMWARE VARIATIONS for panel uploads: a [0x00][0x72]
+ *       in place of the last [0x00][0x71] (auto-END: send no END, wait for
+ *       0x73 / 0x74); a late [0x00][0x72] just before [0x00][0x73]. 0x73
+ *       means "the display reports a refresh"; claim no more than that.
+ *       Restart a panel upload from START after any NACK to 0x70-0x72.
+ *       For a stored upload, follow CMD_FLASH_PRELOAD: stop on a refused,
+ *       lost or malformed armed START reply. Begin any retry with a new
+ *       PRELOAD.
  *  (12) MAP REFUSALS: [0xFF][0x70][0x08][0x00] the display needs a config
- *       update; [0xFF][0x70][0x09][0x00] busy, retry once after >= 5 s;
+ *       update; [0xFF][0x70][0x09][0x00] busy, retry a panel upload once
+ *       after >= 5 s; [0xFF][0x70|0x80][0x0A][0x00] the armed slot cannot
+ *       be opened, see CMD_FLASH_PRELOAD;
  *       [0xFF][0x41|0x42][0x02][0x00] configuration is read-only;
  *       [0xFF][cmd_lo][0xFE] (3 bytes) frame too long, a client bug;
  *       [0xFF][cmd_lo] (2 bytes) refused or unknown command; any other 0xFF:
- *       fail, and restart from START next time.
+ *       fail. Restart a panel upload from START next time. Retry a stored
+ *       upload only with a new CMD_FLASH_PRELOAD.
  *  (13) RESPECT firmware_flags when offering config writes, presets,
  *       firmware updates or factory reset (an upload-only client MAY ignore
  *       them): 11.7. When writing 0x02 back to the same device, keep byte 16
@@ -2218,9 +2479,11 @@
  *   so a claim-mode or claimed device is skipped without a connection;
  *   implement every standard scheme (11.6); show the manufacturer and the
  *   firmware version for a THIRD_PARTY display.
- *   MAY: compress (zlib, window <= 9 bits) only when transmission_modes bit 0
- *   or bit 1 is set, retrying once uncompressed on [0xFF][0x70]; use any
- *   other extension only when its signal (11.8) is present.
+ *   MAY: compress (zlib, window <= 9 bits) only when transmission_modes
+ *   bit 0 or bit 1 is set. A panel upload may retry once uncompressed on
+ *   [0xFF][0x70]. A stored upload stops on a refused, lost or malformed
+ *   armed START reply and retries only with a new CMD_FLASH_PRELOAD.
+ *   Use any other extension only when its signal (11.8) is present.
  *
  * 11.3 OLD FIRMWARE: WHICH ONES HONOUR THE FRAME LAYOUT
  *   A display honours DisplayConfig bytes 33-41 when IDENT proto_minor >= 9,

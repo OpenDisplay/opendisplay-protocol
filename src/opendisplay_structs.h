@@ -19,7 +19,7 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.16  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.17  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
  *   LAST CHANGED        2026-12-10
  *
@@ -66,9 +66,33 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.16)
+ *   Unreleased (since 2.17)
  *     - Add each payload-layout change here as it lands. On the next version bump,
  *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.17 (2026-12-10)  -- panel candidate; pixel transform; temperature patch
+ *     - MINOR, additive: config packet 0xB4 OD_PKT_DISPLAY_CANDIDATE
+ *       (DisplayCandidateHead), one per display: a probe sequence and a
+ *       mask-and-compare rule over the scratch bytes it reads, which tell the
+ *       device whether the display has the controller its alternate drive set
+ *       is for.
+ *     - MINOR, additive: config packet 0xB5 OD_PKT_DISPLAY_ALT (DisplayAltHead):
+ *       [instance][inner id] + the body of an ordinary 0xB1, 0xAE or 0xAF. A
+ *       display's 0xB5 packets are its alternate drive set. The device binds
+ *       it when the probe matches and the default set in every other case. A
+ *       reader that does not know 0xB4 / 0xB5 skips them by length and binds
+ *       the default set, as before.
+ *     - MINOR, additive: DriveSeqEscape 0x0E PIXEL_XFORM (one or two 1 bpp
+ *       planes of the image stream to one 2 bpp plane, through a code -> pixel
+ *       map) and 0x0F TEMP_PATCH (one command whose data byte is chosen by the
+ *       device temperature). Both are below 0x80: an executor that does not
+ *       implement one refuses the sequence (OD_ERR_DRIVE_SEQ_UNSUPPORTED)
+ *       and sends no step of it. opendisplay_protocol.h is unchanged:
+ *       neither has a CMD_READ_IDENT bit.
+ *     - Text only: the OD_SEQ_ESC_READ_SCRATCH doc now states its framing.
+ *     - Text only: the drive-sequence banner's refusal rule says no step of
+ *       a refused sequence is sent; panel power-up and the sleep sequence
+ *       are not steps of it.
  *
  *   2.16 (2026-12-10)  -- SD card socket in flash_config
  *     - MINOR, additive: FlashConfig (0x2B) can describe an SD card socket.
@@ -522,8 +546,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       16u
-#define OD_STRUCTS_VERSION_STR         "2.16"
+#define OD_STRUCTS_VERSION_MINOR       17u
+#define OD_STRUCTS_VERSION_STR         "2.17"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -657,7 +681,9 @@ enum ConfigPacketType {
     OD_PKT_DISPLAY_CAL    = 0xB0, /**< @doc "display_calibration (length-prefixed; repeatable, max 32): per-mode palette -- per-pass codes + measured CIELAB. HOST-ONLY: the device skips it." @since 1.6 */
     OD_PKT_DISPLAY_PANEL  = 0xB1, /**< @doc "display_panel (length-prefixed; repeatable, max 4): per-panel drive properties -- BUSY trust/sense, colour code map, sleep sequence." @since 1.6 */
     OD_PKT_ACTION_TABLE   = 0xB2, /**< @doc "action_table (length-prefixed; SINGLETON -- at most one per config, and a client replaces it rather than appending a second): trigger -> effect sequences the device runs locally. Body = ActionEntryHead + ActionStep records; see the 0xB2 section." @since 1.6 */
-    OD_PKT_DISPLAY_CONTROLLER = 0xB3  /**< @doc "display_controller (length-prefixed; per instance, first wins): selects a built-in controller driver (IT8951, MCU-timed parallel) instead of drive packets. v0 body 12 B: instance, version 0, class (0 command-driven, 1 IT8951, 2 parallel), flags (bit0 MIRRORED, bit1 GRAY16, bit2 TEMP_SENSOR), vcom_mv LE16 (0 keep stored), default_temp_c int8 (0x7F driver default), parallel_panel (1 Inkplate 5 V2, 2 Inkplate 10, 3 PaperS3), miso_pin, en_pin, ite_en_pin (0xFF none), reserved 0. A longer body is accepted; an unknown version or class is ignored." @since 2.6 */
+    OD_PKT_DISPLAY_CONTROLLER = 0xB3, /**< @doc "display_controller (length-prefixed; per instance, first wins): selects a built-in controller driver (IT8951, MCU-timed parallel) instead of drive packets. v0 body 12 B: instance, version 0, class (0 command-driven, 1 IT8951, 2 parallel), flags (bit0 MIRRORED, bit1 GRAY16, bit2 TEMP_SENSOR), vcom_mv LE16 (0 keep stored), default_temp_c int8 (0x7F driver default), parallel_panel (1 Inkplate 5 V2, 2 Inkplate 10, 3 PaperS3), miso_pin, en_pin, ite_en_pin (0xFF none), reserved 0. A longer body is accepted; an unknown version or class is ignored." @since 2.6 */
+    OD_PKT_DISPLAY_CANDIDATE  = 0xB4, /**< @doc "display_candidate (length-prefixed; one per display, first wins): the probe sequence that identifies the controller the display's alternate drive set is for, and the match rule over the bytes read. Body = DisplayCandidateHead + probe_seq + expect + mask; see the 0xB4-0xB5 section." @since 2.17 */
+    OD_PKT_DISPLAY_ALT        = 0xB5  /**< @doc "display_alt (length-prefixed; repeatable): one packet of a display's alternate drive set -- DisplayAltHead [instance][inner id] followed by the body of an ordinary 0xB1, 0xAE or 0xAF. See the 0xB4-0xB5 section." @since 2.17 */
 };
 
 /* ==========================================================================
@@ -1550,8 +1576,10 @@ OD_STATIC_ASSERT(sizeof(struct FindMyConfig) == 128, "FindMyConfig wire size");
  * Escapes 0x80-0xFF are RESERVED and length-carrying ([0x00][esc][len][args]),
  * so a future OPTIONAL escape can be skipped by executors that know this rule.
  * An executor MUST pre-validate a sequence and refuse it wholesale -- NACK
- * OD_ERR_DRIVE_SEQ_UNSUPPORTED, BEFORE any panel I/O -- if it contains an
+ * OD_ERR_DRIVE_SEQ_UNSUPPORTED, no step of it sent -- if it contains an
  * escape it does not know or has not implemented. No partial execution.
+ * Raising the panel before the pass and the bound set's sleep sequence
+ * after the refusal are not steps of the refused sequence.
  * Executor status (doc-only): Firmware_Unified's efr32bg22-slc target
  * implements CS_SELECT (0x08), READ_SCRATCH (0x09) and WRITE_SCRATCH (0x0A)
  * -- HARDWARE-UNVERIFIED. Other executors may still refuse them; the START-time
@@ -1561,8 +1589,11 @@ OD_STATIC_ASSERT(sizeof(struct FindMyConfig) == 128, "FindMyConfig wire size");
 
 /** @enum DriveSeqEscape  @width 1
  *  @doc "Escape codes inside a drive sequence ([0x00][esc][args...], see the
- *  section banner). Argument byte counts are fixed per value (0x00-0x7F);
- *  0x80+ reserved escapes carry an explicit length byte instead." */
+ *  section banner). Argument byte counts are fixed per value (0x00-0x7F),
+ *  except three that carry a count n: SUBST and WINDOW, whose first argument
+ *  byte n gives 2n further bytes, and TEMP_PATCH ([cmd][n]...), whose second
+ *  argument byte n gives 2n + 1 further bytes. 0x80+ reserved escapes carry
+ *  an explicit length byte instead." */
 enum DriveSeqEscape {
     OD_SEQ_ESC_END           = 0x00, /**< @doc "end of sequence (no args)." */
     OD_SEQ_ESC_BUSY          = 0x01, /**< @doc "wait for BUSY to clear per display_panel busy policy (no args)." */
@@ -1573,12 +1604,17 @@ enum DriveSeqEscape {
     OD_SEQ_ESC_SET_PIN       = 0x06, /**< @doc "args [pin_ref][level]: set a config-referenced pin (DriveSeqPinRef; NEVER a raw GPIO number, so sequences stay board-independent). level 0/1 drive low/high; 2 = release to input/Hi-Z (bidirectional data line during 3-wire read-back). Covers BS bus-select (high for BWRY glass, toggled around UC8159 temperature read-back) and the waveform-EEPROM CS." @since 1.6 */
     OD_SEQ_ESC_IMAGE_SLICE   = 0x07, /**< @doc "args [part][of]: stream slice `part` (0-based) of `of` equal slices of the frame. Slices divide the UNCOMPRESSED frame, so they compose with a compressed transfer. For split panels: dual-CS Spectra 6 (CS_SELECT then slice 1 of 2) and single-CS dual-controller glass addressed via cmd|0x80 (0x24+slice 0 of 2, 0xA4+slice 1 of 2)." @since 1.6 */
     OD_SEQ_ESC_CS_SELECT     = 0x08, /**< @doc "args [cs_sel]: route following steps to chip-select n (0 = cs_pin, 1 = cs_pin_2). Sticky until changed; every sequence starts at 0." @since 1.6 */
-    OD_SEQ_ESC_READ_SCRATCH  = 0x09, /**< @doc "args [pin_ref][len]: clock `len` bytes (<= 16) into the scratch buffer, sampling `pin_ref` (DriveSeqPinRef) as the data-in line -- explicit because the read source varies (dc_pin doubles as MISO on some boards; a waveform EEPROM has its own MISO on an aux pin). Scratch is 16 bytes, zeroed at sequence start." @since 1.6 */
+    OD_SEQ_ESC_READ_SCRATCH  = 0x09, /**< @doc "args [pin_ref][len]: clock `len` bytes (<= 16) into the scratch buffer, sampling `pin_ref` (DriveSeqPinRef) as the data-in line -- explicit because the read source varies (dc_pin doubles as MISO on some boards; a waveform EEPROM has its own MISO on an aux pin). Scratch is 16 bytes, zeroed at sequence start. Framing, wherever the escape is used: the chip-select window of the command step before it ends with that step; READ_SCRATCH then asserts chip-select once for all `len` bytes, D/C high, MSB first, sampling after the rising clock edge, and stores them from scratch byte 0. A target that frames each byte in its own chip-select window is equivalent for `len` 1." @since 1.6 */
     OD_SEQ_ESC_WRITE_SCRATCH = 0x0A, /**< @doc "args [cmd][off][len]: send command byte `cmd` followed by scratch[off..off+len) as data. With READ_SCRATCH this expresses e.g. the UC8159 panel-EEPROM flow (SET_PIN eeprom-CS, READ_SCRATCH PLL/VCOM, WRITE_SCRATCH into registers)." @since 1.6 */
     OD_SEQ_ESC_LUT_SLICE     = 0x0B, /**< @doc "args [off:2 LE][len:2 LE]: stream bytes [off, off+len) of the current pass's waveform slot. For controllers whose waveform spans several registers (UC81xx 0x20-0x24): the slot stores the concatenation and the sequence sends one slice per register, so ONE slot per pass still suffices." @since 1.6 */
     OD_SEQ_ESC_WINDOW        = 0x0C, /**< @doc "args [n][(kind,val)*n]: one step of n bytes (cmd first, n 1..32), each a literal (kind 0) or a geometry byte (kind 1; val bits 2..0 x0/x1/y0/y1/W-1/H-1/w/h, bit3 divide by 8, bit4 mirror, bit5 high byte) of the update window (the partial rectangle, else the whole panel)." @since 2.6 */
-    OD_SEQ_ESC_FILL          = 0x0D  /**< @doc "args [cmd][value][flags]: cmd, then a plane of `value`; flags bits 1..0 bpp (1/2/4; 3 refused), bit 7 the window instead of the whole panel." @since 2.6 */
+    OD_SEQ_ESC_FILL          = 0x0D, /**< @doc "args [cmd][value][flags]: cmd, then a plane of `value`; flags bits 1..0 bpp (1/2/4; 3 refused), bit 7 the window instead of the whole panel." @since 2.6 */
+    OD_SEQ_ESC_PIXEL_XFORM   = 0x0E, /**< @doc "args [map:4]: transform the image data of the IMAGE markers that follow in this sequence before it reaches the panel. The host sends the frame its colour scheme defines; no byte count on the wire changes. One or two IMAGE markers follow, each carrying one 1 bpp plane, MSB first: plane 0 at the first, plane 1 at the second. Every marker except the last stores its plane and sends nothing to the panel; the last emits, for each bit position, the pixel map[b0 | (b1 << 1)], b0 the plane-0 bit and b1 the plane-1 bit, a plane the sequence has no marker for reading as 0. Pixels are 2 bits, four per byte, the first in bits 7..6. A one-plane mode so uses map[0] and map[1], a GRAY4 mode all four. Refused, no step of the sequence sent: a map entry above 3; more than two markers after the escape; two markers on a device that cannot hold a plane; any window other than the whole panel. The map is cleared when a sequence starts. Writers put at most one PIXEL_XFORM in a sequence and do not combine it with IMAGE_SLICE or chip-select 1; the device does not check either." @since 2.17 */
+    OD_SEQ_ESC_TEMP_PATCH    = 0x0F  /**< @doc "args [cmd][n][(t_max,value)*n][value_unknown] (3 + 2n bytes, n 1..OD_SEQ_TEMP_PATCH_MAX): send command `cmd` with ONE data byte chosen by T, the device's temperature reading taken at the start of the pass (int8 degrees C; 0x7F = unknown): the value of the first pair whose t_max >= T, t_max a signed int8 and strictly ascending; the last pair's value when T is above every t_max; value_unknown when T is unknown. cmd is checked against the never-send command list of the bound set's LUT family, as a plain step's command is. n of 0 or above OD_SEQ_TEMP_PATCH_MAX, or t_max not strictly ascending, makes the step malformed: the sequence is refused and no step of it is sent. For controllers that select their waveform by a forced-temperature register." @since 2.17 */
 };
+
+/* OD_SEQ_ESC_TEMP_PATCH args (since 2.17). */
+#define OD_SEQ_TEMP_PATCH_MAX        16u /* @doc "most (t_max, value) pairs in one TEMP_PATCH." */
 
 /** @enum DriveSeqPinRef  @width 1
  *  @doc "Pin references used by SET_PIN / READ_SCRATCH escape args. Values
@@ -1781,6 +1817,138 @@ struct DisplayPanelHead {
     uint8_t  sleep_seq_len;       /**< @doc "byte length of the sleep_seq[] tail; 0 = no sleep sequence." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct DisplayPanelHead) == 13, "DisplayPanelHead wire size");
+
+/* ==========================================================================
+ * 0xB4-0xB5  PANEL CANDIDATE  (length-prefixed range, SinglePacketHeaderEx)
+ * ==========================================================================
+ * A board may ship one glass with either of two controllers. Its config then
+ * carries the DEFAULT drive set (ordinary 0xB1 / 0xAE / 0xAF, unchanged) and
+ * one ALTERNATE set for the display. The device identifies the controller
+ * and BINDS one of the two sets; from then on it behaves as if the bound set
+ * were the only one. A config without 0xB4 behaves exactly as before.
+ *
+ * THE ALTERNATE SET of a display is its display_alt (0xB5) packets: each
+ * wraps the body of one ordinary display_panel (0xB1), display_mode (0xAE)
+ * or display_lut (0xAF), read exactly as the unwrapped packet is, except as
+ * rule 6 ignores it. The display's display_candidate (0xB4) says how to
+ * recognise the controller the set is for.
+ *
+ * THE PROBE is display_candidate.probe_seq, in the drive-sequence grammar.
+ * It is VALID when it consists of plain steps (command + data), DELAY,
+ * SET_PIN, READ_SCRATCH and END only, and passes the checks the executor
+ * makes on every sequence. The device does not reset the panel for a probe:
+ * a reset is SET_PIN steps on OD_SEQ_PINREF_RESET with DELAY steps between
+ * them. BUSY is never read or waited on: no BUSY level is known before a set
+ * is bound. The scratch is zeroed when the probe starts. READ_SCRATCH is
+ * framed as OD_SEQ_ESC_READ_SCRATCH states. Whether the target can run the
+ * probe (it has the read-back and the pins the probe uses, and can frame
+ * its reads) is decided before any panel I/O. A read the target reports as
+ * failed, or a bus fault, means the probe did not run. After a probe the
+ * device sends no sleep sequence: it closes the panel bus and releases the
+ * rail as after a completed draw, so the next panel-up reopens the bus with
+ * the bound set's BUSY pull. A probe is not checked against any never-send
+ * command list.
+ *
+ * THE MATCH: after the probe, it matches when, for every i in
+ * 0..match_len-1,
+ *     (scratch[i] & mask[i]) == (expect[i] & mask[i]).
+ *
+ * DEVICE RULES, per display:
+ *  1. The device reads the first 0xB4 of the display and ignores every
+ *     other one. With none, the default set is bound and nothing is probed.
+ *  2. The alternate set is USABLE when it has a wrapped 0xB1 and a wrapped
+ *     0xAE with mode_index 0, and for every wrapped 0xAE the default set has
+ *     a 0xAE with the same mode_index, color_scheme and passes, and the same
+ *     mode_flags & (OD_DRIVE_MODE_FLAG_AREA | OD_DRIVE_MODE_FLAG_FAST)
+ *     (color_scheme compared as stored: 0xFF is not resolved first;
+ *     mode_flags as the tail rules read it: 0 when the tail is absent, ends
+ *     before mode_flags, or has another ext_version), so that the host sends
+ *     the same planes whichever set is bound. It may offer fewer modes than
+ *     the default. The device checks nothing else; the writer answers for
+ *     the rest.
+ *  3. The alternate set is bound when that first 0xB4 is well-formed (see
+ *     DisplayCandidateHead), the alternate set is usable, the probe is
+ *     valid, the device ran the probe, and it matched. In EVERY other case
+ *     the default set is bound. A device implements 0xB4 / 0xB5 only
+ *     together with both escapes OD_SEQ_ESC_PIXEL_XFORM and
+ *     OD_SEQ_ESC_TEMP_PATCH.
+ *  4. While the alternate set is bound, a mode it lacks is absent:
+ *     CMD_DRIVE_WRITE_START for it answers OD_ERR_DRIVE_BAD_MODE, and a
+ *     partial upload answers as on a panel with no partial mode.
+ *  5. The outcome of the probe (matched, did not match, did not run) is
+ *     held in RAM and stands until the device resets or sleeps deeply: each
+ *     boot or wake probes once. Before that it is discarded, so the next use
+ *     of drive data probes again: (a) when the panel-presence check at boot
+ *     fails (after a reset, BUSY does not reach the bound set's idle level
+ *     within the device's limit), (b) on a BUSY timeout during a pass of the
+ *     bound set (the wait that begins the pass or a BUSY step of the mode
+ *     sequence), (c) on a config write. The probe can be one single-byte
+ *     read, so a wrong outcome must be able to heal.
+ *  6. A 0xB5 is ignored when its body is shorter than 2 bytes plus the inner
+ *     type's fixed head, its inner_id is not 0xB1 / 0xAE / 0xAF, or its
+ *     instance_number differs from byte 0 of its inner body. Among
+ *     duplicates the first wins, as for unwrapped drive packets.
+ *  7. On a display driven by a built-in controller (display_controller,
+ *     0xB3) 0xB4 and 0xB5 are ignored.
+ *  8. Nothing about the binding is reported to a host. CMD_CONFIG_READ
+ *     returns the stored bytes.
+ *  9. Only a load of the drive data to drive the panel binds a set and may
+ *     probe; a reader that only asks whether drive data exists, or reads a
+ *     field that rule 2 and the WRITERS rule make equal in both sets, reads
+ *     the default set and never probes.
+ *
+ * HOSTS read the default set only: modes, palettes and limits come from the
+ * unwrapped 0xAE-0xB1. A host keeps 0xB4 / 0xB5 verbatim and in order and
+ * never derives a mode from a 0xB5. A host that replaces a display's 0xB1 or
+ * any of its 0xAE removes that display's 0xB4 and 0xB5 in the same write,
+ * unless it writes an alternate set made for the new default.
+ *
+ * WRITERS place every 0xB4 and 0xB5 after every 0xAE-0xB3 packet, so a
+ * reader with a bounded packet index loses the alternate before it loses
+ * the default. The wrapped 0xB1 has the default 0xB1's
+ * OD_PANEL_FLAG_GRAY4_MAP bit and code_map, and every wrapped 0xAE the tail
+ * of the default 0xAE with the same mode_index: the device and a host both
+ * read these from the default set (rule 9), and the alternate set must draw
+ * the frame they describe.
+ * ========================================================================== */
+
+/** @struct DisplayCandidateHead  @packet 0xB4  @repeatable  @since 2.17
+ *  @doc "HEAD of a display_candidate packet: how the device recognises the
+ *  controller that the alternate set of display `instance_number` is for;
+ *  one per display. Body = this 3-byte head + probe_seq[probe_len] (see the
+ *  section banner) + expect[match_len] + mask[match_len]. Body length = 3 +
+ *  probe_len + 2 * match_len; a longer body is accepted and the extra bytes
+ *  ignored. A record is WELL-FORMED when its body is at least that long,
+ *  probe_len is not 0, match_len is 1..16 (the scratch size), probe_seq
+ *  has at least one READ_SCRATCH before its first END, mask is not all
+ *  zero, and every i with mask[i] not 0 is below the largest len of those
+ *  reads: a probe that reads nothing, or a mask that compares nothing or
+ *  only bytes no read wrote (still 0 from sequence start), would match on
+ *  every controller. These rules exclude only comparisons against bytes no
+ *  read wrote; they do not prove the probe tells controllers apart (a read
+ *  of a pin the probe drives itself is constant). Writers choose probe
+ *  reads and mask bits that differ between the controllers. With a record
+ *  that is not well-formed the default set is bound." */
+struct DisplayCandidateHead {
+    uint8_t instance_number; /**< @doc "display instance (DisplayConfig.instance_number)." */
+    uint8_t probe_len;       /**< @min 1 @doc "byte length of probe_seq[]." */
+    uint8_t match_len;       /**< @min 1 @max 16 @doc "number of scratch bytes compared, from scratch byte 0; also the length of expect[] and of mask[]." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct DisplayCandidateHead) == 3, "DisplayCandidateHead wire size");
+
+/** @struct DisplayAltHead  @packet 0xB5  @repeatable  @since 2.17
+ *  @doc "HEAD of a display_alt packet: one packet of a display's alternate
+ *  drive set. Body = this 2-byte head + the complete body of the packet type
+ *  inner_id names, exactly as that packet would carry it unwrapped (so the
+ *  inner body starts with its own instance_number, which MUST equal this
+ *  head's). Body length = 2 + the inner body length. Per display: one
+ *  display_panel, 1..32 display_mode including mode_index 0, 0..8
+ *  display_lut." */
+struct DisplayAltHead {
+    uint8_t instance_number; /**< @doc "display instance the alternate set belongs to." */
+    uint8_t inner_id;        /**< @enum ConfigPacketType @doc "packet type of the wrapped body: OD_PKT_DISPLAY_PANEL (0xB1), OD_PKT_DISPLAY_MODE (0xAE) or OD_PKT_DISPLAY_LUT (0xAF). Any other value: the packet is ignored." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size");
 
 /* ==========================================================================
  * 0xB2  ACTION TABLE  (length-prefixed range, SinglePacketHeaderEx)

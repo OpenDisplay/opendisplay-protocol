@@ -21,14 +21,14 @@
  *
  *   OD_STRUCTS_VERSION  2.18  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
- *   LAST CHANGED        2026-12-10
+ *   LAST CHANGED        2026-12-11
  *
  *   The two version schemes carried here are DISTINCT (see §6 Q2 of the plan):
  *     - OD_STRUCTS_VERSION_* : documents this spec file, like protocol.h's
  *       OD_PROTOCOL_VERSION. A compatibility marker; never transmitted.
- *     - OD_CONFIG_VERSION / OD_CONFIG_MINOR_VERSION : the ON-WIRE config-format
- *       version (currently 1 / 7). The OuterPacketHeader.version byte transmits
- *       the MAJOR; the minor is negotiated/inspected by peers.
+ *     - OD_CONFIG_VERSION / OD_CONFIG_MINOR_VERSION : the config-format
+ *       revision (currently 1.7). OuterPacketHeader.version carries only
+ *       the major on the wire.
  *
  * --------------------------------------------------------------------------
  * VERSIONING POLICY  (same shape as opendisplay_protocol.h, scoped to PAYLOAD
@@ -67,8 +67,26 @@
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
  *   Unreleased (since 2.18)
- *     - Add each payload-layout change here as it lands. On the next version bump,
- *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *     - BEHAVIOUR: select the lowest qualifying instance for NOR and SD.
+ *       Conflicting ties disable NOR deep power-down or SD storage.
+ *       This supersedes the first qualifying SD record rule in 2.16.
+ *     - BEHAVIOUR: skip malformed action entries when entry_len safely
+ *       locates the next entry, changing ACTION_INFO rejected and which
+ *       later entries can run.
+ *     - BEHAVIOUR: retain panel identity across remounts only for a
+ *       playable slot with a known, matching digest.
+ *     - BEHAVIOUR: a refused drive sequence sends none of its steps.
+ *       A binding probe can still run. A failed probe read or bus fault
+ *       yields no match.
+ *     - Config 1.7 covers FlashConfig SD fields, 0xB4/0xB5, escapes
+ *       0x0E/0x0F, TIMER/WAKE and effects 5-7.
+ *     - BEHAVIOUR: TIMER restarts when its queued display completes or
+ *       when its step draws nothing, leaving at least one period between
+ *       consecutive TIMER slides.
+ *     - BEHAVIOUR: a refused config write leaves held events, ENABLED,
+ *       the temperature baseline and the TIMER period unchanged.
+ *     - Add each payload-layout change here as it lands. On the next
+ *       version bump, move these under "MAJOR.MINOR (YYYY-MM-DD)".
  *
  *   2.18 (2026-12-10)  -- slideshow in the action table (0xB2)
  *     - MINOR, additive: ActionTrigger 8 TIMER (awake period in minutes) and
@@ -439,8 +457,8 @@
  *      (YYYY-MM-DD)" heading, move the Unreleased entries beneath it (reset
  *      MINOR to 0 on a MAJOR bump), and leave "Unreleased" empty.
  *   5. If a change alters the ON-WIRE format, also bump OD_CONFIG_VERSION /
- *      OD_CONFIG_MINOR_VERSION and note it -- that pair is independent of the
- *      spec marker and is what peers actually negotiate.
+ *      OD_CONFIG_MINOR_VERSION and record the config-format revision
+ *      separately from the spec version. Only the config major is sent.
  *   6. Never delete or rewrite historical entries -- the changelog is append-only.
  *   7. Every packed struct MUST keep its trailing
  *      OD_STATIC_ASSERT(sizeof(struct X) == N, ...); if you change a layout,
@@ -521,7 +539,9 @@
  *   @reserved           must-be-zero forward-compat padding
  *   @unit <u>           physical unit of the value (px, mm, mC, ms, s, mAh, uA)
  *   @min/@max/@default  bounded-integer range / default value
- *   @since <cfgver>     on-wire config version the field/value first appeared in
+ *   @since <version>    1.x = config-format revision (wire carries major only)
+ *                       config 1.7 = structs 2.16-2.18 additions
+ *                       2.x = structs version (legacy tags)
  *   @changed "<note>"   wire-visible change history for the item
  *   @width <bytes>      intended on-wire width of an enum
  *   @external <comp>    enum mirrors / relates to an outside component
@@ -600,10 +620,8 @@
  * CONFIG_READ (0x0040) returns.
  * ========================================================================== */
 
-/* On-wire config-format version. UNLIKE OD_STRUCTS_VERSION / OD_PROTOCOL_VERSION,
- * these ARE transmitted / negotiated: OuterPacketHeader.version carries the
- * MAJOR byte. At 1.7 as of this header (the app's bundled config.yaml is at
- * minor 3 and must catch up). */
+/* Config-format revision 1.7. OuterPacketHeader.version carries only the
+ * major byte. */
 #define OD_CONFIG_VERSION              1u   /* @doc "outer-packet major version byte" */
 #define OD_CONFIG_MINOR_VERSION        7u   /* @doc "config-format minor; backward-compatible additions" */
 
@@ -702,8 +720,8 @@ enum ConfigPacketType {
     OD_PKT_DISPLAY_PANEL  = 0xB1, /**< @doc "display_panel (length-prefixed; repeatable, max 4): per-panel drive properties -- BUSY trust/sense, colour code map, sleep sequence." @since 1.6 */
     OD_PKT_ACTION_TABLE   = 0xB2, /**< @doc "action_table (length-prefixed; SINGLETON -- at most one per config, and a client replaces it rather than appending a second): trigger -> effect sequences the device runs locally. Body = ActionEntryHead + ActionStep records; see the 0xB2 section." @since 1.6 */
     OD_PKT_DISPLAY_CONTROLLER = 0xB3, /**< @doc "display_controller (length-prefixed; per instance, first wins): selects a built-in controller driver (IT8951, MCU-timed parallel) instead of drive packets. v0 body 12 B: instance, version 0, class (0 command-driven, 1 IT8951, 2 parallel), flags (bit0 MIRRORED, bit1 GRAY16, bit2 TEMP_SENSOR), vcom_mv LE16 (0 keep stored), default_temp_c int8 (0x7F driver default), parallel_panel (1 Inkplate 5 V2, 2 Inkplate 10, 3 PaperS3), miso_pin, en_pin, ite_en_pin (0xFF none), reserved 0. A longer body is accepted; an unknown version or class is ignored." @since 2.6 */
-    OD_PKT_DISPLAY_CANDIDATE  = 0xB4, /**< @doc "display_candidate (length-prefixed; one per display, first wins): the probe sequence that identifies the controller the display's alternate drive set is for, and the match rule over the bytes read. Body = DisplayCandidateHead + probe_seq + expect + mask; see the 0xB4-0xB5 section." @since 2.17 */
-    OD_PKT_DISPLAY_ALT        = 0xB5  /**< @doc "display_alt (length-prefixed; repeatable): one packet of a display's alternate drive set -- DisplayAltHead [instance][inner id] followed by the body of an ordinary 0xB1, 0xAE or 0xAF. See the 0xB4-0xB5 section." @since 2.17 */
+    OD_PKT_DISPLAY_CANDIDATE  = 0xB4, /**< @doc "display_candidate (length-prefixed; one per display, first wins): the probe sequence that identifies the controller the display's alternate drive set is for, and the match rule over the bytes read. Body = DisplayCandidateHead + probe_seq + expect + mask; see the 0xB4-0xB5 section." @since 1.7 */
+    OD_PKT_DISPLAY_ALT        = 0xB5  /**< @doc "display_alt (length-prefixed; repeatable): one packet of a display's alternate drive set -- DisplayAltHead [instance][inner id] followed by the body of an ordinary 0xB1, 0xAE or 0xAF. See the 0xB4-0xB5 section." @since 1.7 */
 };
 
 /* ==========================================================================
@@ -1464,26 +1482,31 @@ OD_STATIC_ASSERT(sizeof(struct NfcConfig) == 32, "NfcConfig wire size");
 /** @enum FlashIcType  @width 1  @doc "What a FlashConfig record describes (FlashConfig.flash_ic_type). A device ignores a record whose value it does not know." */
 enum FlashIcType {
     OD_FLASH_IC_AUTO    = 0, /**< @doc "generic SPI-flash deep-sleep command flow" */
-    OD_FLASH_IC_SD_CARD = 1  /**< @doc "SD / SDHC card socket; FlashConfig.mode selects the bus (0 = SPI). OD_FLASH_FLAG_ENABLED MUST be clear." @since 2.16 */
+    OD_FLASH_IC_SD_CARD = 1  /**< @doc "SD / SDHC card socket; FlashConfig.mode selects the bus (0 = SPI). OD_FLASH_FLAG_ENABLED MUST be clear." @since 1.7 */
 };
 
 /* FlashConfig.flags @bits FlashFlags (bit 1 and bits 4-7 reserved). */
 #define OD_FLASH_FLAG_ENABLED          (1u << 0) /* @doc "NOR enable: the record's pins carry an SPI NOR flash and the device may send it NOR commands (deep power-down, JEDEC id). MUST be clear when flash_ic_type is OD_FLASH_IC_SD_CARD" */
-#define OD_FLASH_FLAG_CD_ACTIVE_HIGH   (1u << 2) /* @doc "SD type: card_detect_pin reads HIGH when a card is present. Clear: it reads LOW when a card is present. Not read when card_detect_pin is 0x00 or 0xFF; a writer sets it to 0 then. Other types: 0." @since 2.16 */
-#define OD_FLASH_FLAG_CD_EXT_PULL      (1u << 3) /* @doc "SD type: the board pulls card_detect_pin itself; the device enables no internal pull on it. Clear: the device enables its internal pull toward the card-absent level while it samples the pin. Not read when card_detect_pin is 0x00 or 0xFF; a writer sets it to 0 then. Other types: 0." @since 2.16 */
+#define OD_FLASH_FLAG_CD_ACTIVE_HIGH   (1u << 2) /* @doc "SD type: card_detect_pin reads HIGH when a card is present. Clear: it reads LOW when a card is present. Not read when card_detect_pin is 0x00 or 0xFF; a writer sets it to 0 then. Other types: 0." @since 1.7 */
+#define OD_FLASH_FLAG_CD_EXT_PULL      (1u << 3) /* @doc "SD type: the board pulls card_detect_pin itself; the device enables no internal pull on it. Clear: the device enables its internal pull toward the card-absent level while it samples the pin. Not read when card_detect_pin is 0x00 or 0xFF; a writer sets it to 0 then. Other types: 0." @since 1.7 */
 
 /** @struct FlashConfig  @packet 0x2B  @repeatable max=2
  *  @doc "Wiring of external storage: an SPI NOR flash or an SD card socket. Up to 2
- *  instances. 32 bytes. A device selects records by flash_ic_type and flags, never
- *  by position or instance_number. NOR record: OD_FLASH_IC_AUTO with
- *  OD_FLASH_FLAG_ENABLED set. SD record: OD_FLASH_IC_SD_CARD with
- *  OD_FLASH_FLAG_ENABLED clear, mode 0, mosi_pin, sck_pin, cs_pin and miso_pin
- *  not 0x00 or 0xFF, and, when power_pin names a pin, power_active 0 or 1. Any
+ *  instances. 32 bytes. A config writer emits at most one SD-type record.
+ *  The device qualifies records before selecting one. NOR record:
+ *  OD_FLASH_IC_AUTO with OD_FLASH_FLAG_ENABLED set. SD record:
+ *  OD_FLASH_IC_SD_CARD with OD_FLASH_FLAG_ENABLED clear, mode 0,
+ *  mosi_pin, sck_pin, cs_pin and miso_pin not 0x00 or 0xFF, and
+ *  power_active 0 or 1 when power_pin names a pin. Any
  *  other record is ignored and none of its pins is driven; this includes an
  *  SD-type record with OD_FLASH_FLAG_ENABLED set and a record of a type the
- *  device does not know. A device uses one NOR record that qualifies and the
- *  first SD record that qualifies, in wire order, and ignores the rest. A device
- *  with no SD support ignores SD records and drives none of their pins. BG22 and
+ *  device does not know. For each type the device selects the lowest
+ *  qualifying instance_number. Byte-identical records at that instance
+ *  count as one. Conflicting qualifying NOR records there leave NOR
+ *  deep power-down handling off. Conflicting SD records there leave the
+ *  card store unavailable: the device drives none of their pins and does not
+ *  select a different instance or fall back to raw slots. A device with no
+ *  SD support ignores SD records and drives none of their pins. BG22 and
  *  nRF52840 / nRF54 firmware built before structs 2.16 sends NOR commands to the
  *  first record with OD_FLASH_FLAG_ENABLED set (nRF: and with valid MOSI, SCK
  *  and CS), whatever its type, so an SD record never sets it. Pin bytes are in
@@ -1502,10 +1525,10 @@ struct FlashConfig {
     uint8_t power_on_delay_ms; /**< @unit ms @doc "not read for any type; a writer sets 0." */
     uint8_t power_off_delay_ms; /**< @unit ms @doc "not read for any type; a writer sets 0." */
     uint8_t mode;              /**< @doc "SD type: bus selector, 0 = SPI; any other value is reserved and the record is ignored. Other types: reserved, must be 0." */
-    uint8_t miso_pin;          /**< @doc "SPI MISO pin (SD: the card's DAT0 / DO); required for the SD type. 0x00 AND 0xFF both mean 'not wired' (was reserved[0])." @since 2.16 */
-    uint8_t wp_pin;            /**< @doc "NOR /WP (IO2) pin, held high by firmware that reads it; 0x00 AND 0xFF both mean 'not wired'. SD type: not read, write 0 (was reserved[1])." @since 2.16 */
-    uint8_t hold_pin;          /**< @doc "NOR /HOLD (IO3) pin, held high by firmware that reads it; 0x00 AND 0xFF both mean 'not wired'. SD type: not read, write 0 (was reserved[2])." @since 2.16 */
-    uint8_t card_detect_pin;   /**< @doc "SD type: card-detect input; its level with a card present is given by OD_FLASH_FLAG_CD_ACTIVE_HIGH. 0x00 AND 0xFF both mean 'not wired' (configs written before this field hold 0), so pin 0 cannot be named. Other types: must be 0 (was reserved[3])." @since 2.16 */
+    uint8_t miso_pin;          /**< @doc "SPI MISO pin (SD: the card's DAT0 / DO); required for the SD type. 0x00 AND 0xFF both mean 'not wired' (was reserved[0])." @since 1.7 */
+    uint8_t wp_pin;            /**< @doc "NOR /WP (IO2) pin, held high by firmware that reads it; 0x00 AND 0xFF both mean 'not wired'. SD type: not read, write 0 (was reserved[1])." @since 1.7 */
+    uint8_t hold_pin;          /**< @doc "NOR /HOLD (IO3) pin, held high by firmware that reads it; 0x00 AND 0xFF both mean 'not wired'. SD type: not read, write 0 (was reserved[2])." @since 1.7 */
+    uint8_t card_detect_pin;   /**< @doc "SD type: card-detect input; its level with a card present is given by OD_FLASH_FLAG_CD_ACTIVE_HIGH. 0x00 AND 0xFF both mean 'not wired' (configs written before this field hold 0), so pin 0 cannot be named. Other types: must be 0 (was reserved[3])." @since 1.7 */
     uint8_t reserved[16];      /**< @reserved @doc "future flash extensions; must be 0." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct FlashConfig) == 32, "FlashConfig wire size");
@@ -1598,8 +1621,9 @@ OD_STATIC_ASSERT(sizeof(struct FindMyConfig) == 128, "FindMyConfig wire size");
  * An executor MUST pre-validate a sequence and refuse it wholesale -- NACK
  * OD_ERR_DRIVE_SEQ_UNSUPPORTED, no step of it sent -- if it contains an
  * escape it does not know or has not implemented. No partial execution.
- * Raising the panel before the pass and the bound set's sleep sequence
- * after the refusal are not steps of the refused sequence.
+ * The guarantee applies to the refused sequence. The device may perform
+ * panel power-up, a separate 0xB4 binding probe, or the bound set's sleep
+ * sequence as part of the operation.
  * Executor status (doc-only): Firmware_Unified's efr32bg22-slc target
  * implements CS_SELECT (0x08), READ_SCRATCH (0x09) and WRITE_SCRATCH (0x0A)
  * -- HARDWARE-UNVERIFIED. Other executors may still refuse them; the START-time
@@ -1629,11 +1653,12 @@ enum DriveSeqEscape {
     OD_SEQ_ESC_LUT_SLICE     = 0x0B, /**< @doc "args [off:2 LE][len:2 LE]: stream bytes [off, off+len) of the current pass's waveform slot. For controllers whose waveform spans several registers (UC81xx 0x20-0x24): the slot stores the concatenation and the sequence sends one slice per register, so ONE slot per pass still suffices." @since 1.6 */
     OD_SEQ_ESC_WINDOW        = 0x0C, /**< @doc "args [n][(kind,val)*n]: one step of n bytes (cmd first, n 1..32), each a literal (kind 0) or a geometry byte (kind 1; val bits 2..0 x0/x1/y0/y1/W-1/H-1/w/h, bit3 divide by 8, bit4 mirror, bit5 high byte) of the update window (the partial rectangle, else the whole panel)." @since 2.6 */
     OD_SEQ_ESC_FILL          = 0x0D, /**< @doc "args [cmd][value][flags]: cmd, then a plane of `value`; flags bits 1..0 bpp (1/2/4; 3 refused), bit 7 the window instead of the whole panel." @since 2.6 */
-    OD_SEQ_ESC_PIXEL_XFORM   = 0x0E, /**< @doc "args [map:4]: transform the image data of the IMAGE markers that follow in this sequence before it reaches the panel. The host sends the frame its colour scheme defines; no byte count on the wire changes. One or two IMAGE markers follow, each carrying one 1 bpp plane, MSB first: plane 0 at the first, plane 1 at the second. Every marker except the last stores its plane and sends nothing to the panel; the last emits, for each bit position, the pixel map[b0 | (b1 << 1)], b0 the plane-0 bit and b1 the plane-1 bit, a plane the sequence has no marker for reading as 0. Pixels are 2 bits, four per byte, the first in bits 7..6. A one-plane mode so uses map[0] and map[1], a GRAY4 mode all four. Refused, no step of the sequence sent: a map entry above 3; more than two markers after the escape; two markers on a device that cannot hold a plane; any window other than the whole panel. The map is cleared when a sequence starts. Writers put at most one PIXEL_XFORM in a sequence and do not combine it with IMAGE_SLICE or chip-select 1; the device does not check either." @since 2.17 */
-    OD_SEQ_ESC_TEMP_PATCH    = 0x0F  /**< @doc "args [cmd][n][(t_max,value)*n][value_unknown] (3 + 2n bytes, n 1..OD_SEQ_TEMP_PATCH_MAX): send command `cmd` with ONE data byte chosen by T, the device's temperature reading taken at the start of the pass (int8 degrees C; 0x7F = unknown): the value of the first pair whose t_max >= T, t_max a signed int8 and strictly ascending; the last pair's value when T is above every t_max; value_unknown when T is unknown. cmd is checked against the never-send command list of the bound set's LUT family, as a plain step's command is. n of 0 or above OD_SEQ_TEMP_PATCH_MAX, or t_max not strictly ascending, makes the step malformed: the sequence is refused and no step of it is sent. For controllers that select their waveform by a forced-temperature register." @since 2.17 */
+    OD_SEQ_ESC_PIXEL_XFORM   = 0x0E, /**< @doc "args [map:4]: transform the image data of the IMAGE markers that follow in this sequence before it reaches the panel. The host sends the frame its colour scheme defines; no byte count on the wire changes. One or two IMAGE markers follow, each carrying one 1 bpp plane, MSB first: plane 0 at the first, plane 1 at the second. Every marker except the last stores its plane and sends nothing to the panel; the last emits, for each bit position, the pixel map[b0 | (b1 << 1)], b0 the plane-0 bit and b1 the plane-1 bit, a plane the sequence has no marker for reading as 0. Pixels are 2 bits, four per byte, the first in bits 7..6. A one-plane mode so uses map[0] and map[1], a GRAY4 mode all four. Refused, no step of the sequence sent: a map entry above 3; more than two markers after the escape; two markers on a device that cannot hold a plane; any window other than the whole panel. The map is cleared when a sequence starts. Writers put at most one PIXEL_XFORM in a sequence and do not combine it with IMAGE_SLICE or chip-select 1; the device does not check either." @since 1.7 */
+    OD_SEQ_ESC_TEMP_PATCH    = 0x0F  /**< @doc "args [cmd][n][(t_max,value)*n][value_unknown] (3 + 2n bytes, n 1..OD_SEQ_TEMP_PATCH_MAX): send command `cmd` with ONE data byte chosen by T, the device's temperature reading taken at the start of the pass (int8 degrees C; 0x7F = unknown): the value of the first pair whose t_max >= T, t_max a signed int8 and strictly ascending; the last pair's value when T is above every t_max; value_unknown when T is unknown. cmd is checked against the never-send command list of the bound set's LUT family, as a plain step's command is. n of 0 or above OD_SEQ_TEMP_PATCH_MAX, or t_max not strictly ascending, makes the step malformed: the sequence is refused and no step of it is sent. For controllers that select their waveform by a forced-temperature register." @since 1.7 */
 };
 
-/* OD_SEQ_ESC_TEMP_PATCH args (since 2.17). */
+/* OD_SEQ_ESC_TEMP_PATCH args. */
+/** @since 1.7 */
 #define OD_SEQ_TEMP_PATCH_MAX        16u /* @doc "most (t_max, value) pairs in one TEMP_PATCH." */
 
 /** @enum DriveSeqPinRef  @width 1
@@ -1862,12 +1887,12 @@ OD_STATIC_ASSERT(sizeof(struct DisplayPanelHead) == 13, "DisplayPanelHead wire s
  * is bound. The scratch is zeroed when the probe starts. READ_SCRATCH is
  * framed as OD_SEQ_ESC_READ_SCRATCH states. Whether the target can run the
  * probe (it has the read-back and the pins the probe uses, and can frame
- * its reads) is decided before any panel I/O. A read the target reports as
- * failed, or a bus fault, means the probe did not run. After a probe the
- * device sends no sleep sequence: it closes the panel bus and releases the
- * rail as after a completed draw, so the next panel-up reopens the bus with
- * the bound set's BUSY pull. A probe is not checked against any never-send
- * command list.
+ * its reads) is decided before any probe I/O. A failed read or bus fault
+ * means the probe yields no match, even if earlier probe steps reached the
+ * panel. After a probe the device sends no sleep sequence. It closes the
+ * panel bus and releases the rail as after a completed draw. The next
+ * panel-up reopens the bus with the bound set's BUSY pull. A probe is not
+ * checked against any never-send command list.
  *
  * THE MATCH: after the probe, it matches when, for every i in
  * 0..match_len-1,
@@ -1932,7 +1957,7 @@ OD_STATIC_ASSERT(sizeof(struct DisplayPanelHead) == 13, "DisplayPanelHead wire s
  * the frame they describe.
  * ========================================================================== */
 
-/** @struct DisplayCandidateHead  @packet 0xB4  @repeatable  @since 2.17
+/** @struct DisplayCandidateHead  @packet 0xB4  @repeatable  @since 1.7
  *  @doc "HEAD of a display_candidate packet: how the device recognises the
  *  controller that the alternate set of display `instance_number` is for;
  *  one per display. Body = this 3-byte head + probe_seq[probe_len] (see the
@@ -1956,7 +1981,7 @@ struct DisplayCandidateHead {
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct DisplayCandidateHead) == 3, "DisplayCandidateHead wire size");
 
-/** @struct DisplayAltHead  @packet 0xB5  @repeatable  @since 2.17
+/** @struct DisplayAltHead  @packet 0xB5  @repeatable  @since 1.7
  *  @doc "HEAD of a display_alt packet: one packet of a display's alternate
  *  drive set. Body = this 2-byte head + the complete body of the packet type
  *  inner_id names, exactly as that packet would carry it unwrapped (so the
@@ -1990,11 +2015,12 @@ OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size")
  *     remove the existing 0xB2 and write exactly one -- never append. (A
  *     host that round-trips unknown 0x80+ packets verbatim and then adds a new
  *     table hits exactly this.)
- *  2. STRUCTURAL FAULTS STOP THE WALK. An entry whose entry_len < 6, runs past
- *     the body, differs from 6 + 4*step_count, or whose step_count exceeds
- *     OD_ACTION_STEPS_MAX is REJECTED, and NO entry after it is read (one bad
- *     entry_len desynchronises everything that follows). Fewer than 6 bytes
- *     left at the end are ignored. Writers MUST emit entry_len = 6 + 4*steps.
+ *  2. STRUCTURAL FAULTS. With a complete header, entry_len < 6 or an
+ *     entry_len that runs past the body rejects the entry and stops the
+ *     walk. Otherwise entry_len locates the next entry: a mismatch with
+ *     6 + 4*step_count or a step_count above OD_ACTION_STEPS_MAX rejects
+ *     only that entry and the walk continues. Fewer than 6 trailing bytes
+ *     are ignored. Writers MUST emit entry_len = 6 + 4*steps.
  *  3. UNKNOWN IS NOT BROKEN. An entry whose trigger or any step's effect this
  *     build does not know -- or cannot perform here (e.g. BUZZER on a board
  *     without one, TEMP_* with no temperature source) -- is ACCEPTED, kept,
@@ -2011,17 +2037,17 @@ OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size")
  *     display is queued or a refresh is in progress is HELD until those
  *     clear. A host transfer alone does not hold an event: it starts,
  *     and a slideshow step draws nothing (rule 11). A newer event replaces
- *     the held one. A held HOST event survives disconnect. A config write
- *     or clear discards the held event. Autonomous deep sleep waits for
+ *     the held one. A held HOST event survives disconnect. A config commit
+ *     discards the held event. Autonomous deep sleep waits for
  *     a running sequence, a held event, a queued display or a refresh.
  *     Forced low-battery sleep is exempt.
- *  6. The ENABLED bit is read LIVE before every step: a config write that
+ *  6. The ENABLED bit is read LIVE before every step: a config commit that
  *     clears it stops a sequence already running.
  *  7. Each step runs its effect, then waits delay_cs x 10 ms; the delay of
  *     an entry's LAST step is not waited. Every step yields to the main
  *     loop, even with delay 0.
  *  8. TEMP_ENTER / TEMP_EXIT are EDGES, not levels; the first temperature
- *     sample after boot or a config write only sets the baseline.
+ *     sample after boot or a config commit only sets the baseline.
  *  9. CLAIM MODE. FIRE is refused at command admission. No entry runs in
  *     claim mode. An event raised during claim mode is discarded at
  *     arrival. Entering claim mode discards any held event.
@@ -2030,12 +2056,13 @@ OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size")
  *     AWAKE time includes shallow sleep. Expiry is checked from the main
  *     loop. Each elapsed AWAKE period raises TIMER with that entry's
  *     trigger_arg. Periods elapsed between checks collapse into one
- *     event. A due TIMER follows rule 5 and restarts its period when
- *     raised.
+ *     event. A due TIMER follows rule 5. Restart its period when the
+ *     display queued by its step completes or when the step draws nothing,
+ *     including during a host transfer. At least one period separates
+ *     consecutive TIMER slides, giving hosts a gap to retry config
+ *     commits refused during a TIMER refresh.
  *     The period also restarts at every start-up, deep-sleep wake and
- *     config write. TIMER never wakes a device from deep sleep. A held
- *     or started TIMER whose step draws nothing still spends its period,
- *     including one that starts during a host transfer.
+ *     config commit. TIMER never wakes a device from deep sleep.
  *     Each start-up raises at most one of WAKE, BUTTON_PRESS and BOOT.
  *     Only a deep-sleep timer wake raises WAKE, once per wake. A timer
  *     wake through an RTC power latch raises WAKE, not BOOT. Outside
@@ -2053,7 +2080,7 @@ OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size")
  *     A host transfer does not hold an event (rule 5). Each slideshow
  *     step draws nothing during a transfer, a store transaction or display
  *     work. Check transfer and transaction state before consulting or
- *     pruning the playable mask. A skipped TIMER step spends its period.
+ *     pruning the playable mask. A skipped TIMER step restarts its period.
  *     NEXT queues the first playable slot after the cursor, wrapping.
  *     SHUFFLE queues a random playable slot it has not queued this round.
  *     A round ends when SHUFFLE has queued every playable slot other than
@@ -2078,15 +2105,18 @@ OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size")
  *     the panel still shows it, the slots SHUFFLE has queued this round,
  *     and the slots DISPLAY_PREV remembers. Starting any refresh clears
  *     panel identity. Only successful completion of all passes of the
- *     cursor slot sets it. A cursor change also clears panel identity.
- *     Erasing the cursor slot, an armed upload committing to it, or a
- *     detected change of store media (card removal or swap, or store
- *     remount) also clears panel identity. These store changes preserve
- *     the cursor, round and PREV memory.
+ *     cursor slot can set it to (slot, digest). Retain it only while the
+ *     slot is playable and its current known payload CRC-32 matches,
+ *     including on remount. The digest comes from the ODF header or raw
+ *     slot. Zero is a valid CRC, so track validity with a separate flag.
+ *     Clear identity when the cursor changes, its slot is erased or
+ *     overwritten, or the slot is unreadable, absent, invalid or has an
+ *     unknown digest. Remount never restores cleared identity. These
+ *     store changes preserve the cursor, round and PREV memory.
  *     Across deep sleep the build keeps each part it can retain. A lost
  *     part starts afresh: NEXT at the first playable slot if the cursor
  *     is lost, unknown panel identity, a new round or nothing remembered.
- *     A config write and a CMD_FLASH_ERASE of all slots reset the state,
+ *     A config commit and a CMD_FLASH_ERASE of all slots reset the state,
  *     even when the erase fails partway through. Unclaim and factory reset
  *     erase the store and reset the state. A slot that is not playable is
  *     skipped. Nothing on the wire reports slideshow state.
@@ -2109,8 +2139,8 @@ enum ActionTrigger {
     OD_ACTION_TRIG_HOST         = 5, /**< @doc "fired by CMD_ACTION_FIRE (0x004D). arg = host_id (low byte only; the opcode carries one byte), 0 = any." */
     OD_ACTION_TRIG_TEMP_ENTER   = 6, /**< @doc "temperature moved from outside to inside a window. arg low byte = min C, high byte = max C, both SIGNED int8, inclusive." */
     OD_ACTION_TRIG_TEMP_EXIT    = 7, /**< @doc "temperature moved from inside to outside the window; arg as TEMP_ENTER." */
-    OD_ACTION_TRIG_TIMER        = 8, /**< @doc "a period of AWAKE time elapsed. arg = period in minutes, 1..65535; 0 = no timer. Only the first enabled TIMER entry with at least one step is used. Never wakes a device from deep sleep. See 0xB2 rule 10." @since 2.18 */
-    OD_ACTION_TRIG_WAKE         = 9  /**< @doc "the device woke from deep sleep on its sleep timer; raised once per such wake. arg MUST be 0 (a non-zero value never matches). INACTIVE on a build that cannot raise it. See 0xB2 rule 10. Value 10 is unassigned." @since 2.18 */
+    OD_ACTION_TRIG_TIMER        = 8, /**< @doc "a period of AWAKE time elapsed. arg = period in minutes, 1..65535; 0 = no timer. Only the first enabled TIMER entry with at least one step is used. The period restarts when the display queued by its step completes or when the step draws nothing. Never wakes a device from deep sleep. See 0xB2 rule 10." @since 1.7 */
+    OD_ACTION_TRIG_WAKE         = 9  /**< @doc "the device woke from deep sleep on its sleep timer; raised once per such wake. arg MUST be 0 (a non-zero value never matches). INACTIVE on a build that cannot raise it. See 0xB2 rule 10. Value 10 is unassigned." @since 1.7 */
 };
 
 /** @enum ActionEffect  @width 1
@@ -2121,9 +2151,9 @@ enum ActionEffect {
     OD_ACTION_EFF_LED_STOP     = 2, /**< @doc "stop LED instance 0. args unused." */
     OD_ACTION_EFF_DISPLAY_SLOT = 3, /**< @doc "queue image-store slot arg0 for display, as CMD_FLASH_DISPLAY (0x004B) does; silently skipped if that request would NACK. arg1 unused." */
     OD_ACTION_EFF_BUZZER       = 4, /**< @doc "play melody id arg0. INACTIVE on a board without a buzzer." */
-    OD_ACTION_EFF_DISPLAY_NEXT = 5, /**< @doc "queue the next playable image-store slot after the cursor, wrapping. arg0 and arg1 are reserved: write 0; the device ignores them. INACTIVE on a build without an image store. See 0xB2 rules 11-12." @since 2.18 */
-    OD_ACTION_EFF_DISPLAY_SHUFFLE = 6, /**< @doc "queue a random playable image-store slot SHUFFLE has not yet queued this round, excluding the slot known to be on the panel while another is playable. Arguments and INACTIVE as DISPLAY_NEXT." @since 2.18 */
-    OD_ACTION_EFF_DISPLAY_PREV = 7 /**< @doc "step back: queue the slot queued before the current one, from the device's memory of recently queued slots. Draws nothing when no earlier slot is remembered. Arguments and INACTIVE as DISPLAY_NEXT. See 0xB2 rule 11." @since 2.18 */
+    OD_ACTION_EFF_DISPLAY_NEXT = 5, /**< @doc "queue the next playable image-store slot after the cursor, wrapping. arg0 and arg1 are reserved: write 0; the device ignores them. INACTIVE on a build without an image store. See 0xB2 rules 11-12." @since 1.7 */
+    OD_ACTION_EFF_DISPLAY_SHUFFLE = 6, /**< @doc "queue a random playable image-store slot SHUFFLE has not yet queued this round, excluding the slot known to be on the panel while another is playable. Arguments and INACTIVE as DISPLAY_NEXT." @since 1.7 */
+    OD_ACTION_EFF_DISPLAY_PREV = 7 /**< @doc "step back: queue the slot queued before the current one, from the device's memory of recently queued slots. Draws nothing when no earlier slot is remembered. Arguments and INACTIVE as DISPLAY_NEXT. See 0xB2 rule 11." @since 1.7 */
 };
 
 /* Step ceiling per entry: entry_len is therefore at most 6 + 8*4 = 38 bytes. */
@@ -2325,13 +2355,13 @@ OD_STATIC_ASSERT(sizeof(struct FlashSlotRecord) == 6, "FlashSlotRecord wire size
 /** @struct ActionInfoResponse  @message CMD_ACTION_INFO
  *  @doc "8-byte CMD_ACTION_INFO 0x004C response DATA (device->host): load
  *  statistics of the FIRST 0xB2 action table plus runner observability. All
- *  counters reset on boot and on every config write. A reader of the
+ *  counters reset on boot and on every config commit. A reader of the
  *  first 7 bytes is unaffected by `tables`." */
 struct ActionInfoResponse {
     uint8_t entries;      /**< @doc "structurally valid entries loaded (= active + inactive)." */
     uint8_t active;       /**< @doc "valid entries whose trigger and every effect this build supports, regardless of enabled state or matching. Wraps modulo 256." */
-    uint8_t inactive;     /**< @doc "valid entries with an unsupported trigger or effect. Wraps modulo 256. To probe one value, write the current config with only 0xB2 replaced by a table under 256 entries using known-supported values for everything else. Read CMD_ACTION_INFO (0x004C), then restore the original config." */
-    uint8_t rejected;     /**< @doc "malformed entries skipped; each drops only itself and the walk continues." */
+    uint8_t inactive;     /**< @doc "valid entries with an unsupported trigger or effect. Wraps modulo 256. CMD_ACTION_INFO (0x004C) describes a value-support probe and the side effects of its config writes." */
+    uint8_t rejected;     /**< @doc "malformed entries encountered; the walk continues only when entry_len safely locates the next entry (0xB2 rule 2)." */
     uint8_t last_trigger; /**< @enum ActionTrigger @doc "trigger that last started a sequence; 0 = none yet." */
     uint8_t fire_count;   /**< @doc "sequences started, mod 256." */
     uint8_t last_temp_c;  /**< @unit C @doc "latest temperature sample, SIGNED int8 two's complement; 0 before the first sample." */

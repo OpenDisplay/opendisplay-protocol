@@ -19,15 +19,15 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.15  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.16  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
- *   LAST CHANGED        2026-12-01
+ *   LAST CHANGED        2026-12-10
  *
  *   The two version schemes carried here are DISTINCT (see §6 Q2 of the plan):
  *     - OD_STRUCTS_VERSION_* : documents this spec file, like protocol.h's
  *       OD_PROTOCOL_VERSION. A compatibility marker; never transmitted.
  *     - OD_CONFIG_VERSION / OD_CONFIG_MINOR_VERSION : the ON-WIRE config-format
- *       version (currently 1 / 6). The OuterPacketHeader.version byte transmits
+ *       version (currently 1 / 7). The OuterPacketHeader.version byte transmits
  *       the MAJOR; the minor is negotiated/inspected by peers.
  *
  * --------------------------------------------------------------------------
@@ -66,9 +66,44 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.15)
+ *   Unreleased (since 2.16)
  *     - Add each payload-layout change here as it lands. On the next version bump,
  *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.16 (2026-12-10)  -- SD card socket in flash_config
+ *     - MINOR, additive: FlashConfig (0x2B) can describe an SD card socket.
+ *       reserved[0..2] become miso_pin, wp_pin, hold_pin (the names the
+ *       website toolbox and the retired nRF54 header use; BG22 firmware reads
+ *       byte 12 as MISO and Nordic firmware drives bytes 12-14 during deep
+ *       power-down) and reserved[3] becomes card_detect_pin; reserved shrinks
+ *       to 16, the struct stays 32. FlashIcType 1 OD_FLASH_IC_SD_CARD.
+ *       FlashFlags bit 2 OD_FLASH_FLAG_CD_ACTIVE_HIGH, bit 3
+ *       OD_FLASH_FLAG_CD_EXT_PULL; bit 1 stays reserved.
+ *     - An SD record is type OD_FLASH_IC_SD_CARD with OD_FLASH_FLAG_ENABLED
+ *       (bit 0) clear; it has no enable bit of its own. BG22 and nRF52840 /
+ *       nRF54 firmware built before this version sends NOR commands to the
+ *       first record with bit 0 set (nRF: and with valid MOSI, SCK and CS),
+ *       whatever its type. A device with no SD support ignores SD records and
+ *       drives none of their pins. A device selects records by
+ *       flash_ic_type and flags, never by position, uses one NOR record that
+ *       qualifies and the first SD record that qualifies, and ignores every
+ *       other record. An SD record with 0x00 or 0xFF in mosi_pin, sck_pin,
+ *       cs_pin or miso_pin does not qualify. The struct's "Ignored when the
+ *       enabled flag is clear" becomes "Any other record is ignored and none
+ *       of its pins is driven".
+ *     - power_pin, power_active and mode are read for the SD type only (mode
+ *       0 = SPI; power_pin 0x00 and 0xFF both mean the supply is not
+ *       switched; otherwise the device drives power_pin to its off level,
+ *       never releases it, and holds it through deep sleep). No firmware
+ *       reads them for other types. power_on_delay_ms and power_off_delay_ms
+ *       are not read for any type; a writer sets 0.
+ *     - SOURCE NOTE: code that indexed the old reserved[0..2] must use the
+ *       new field names; `reserved` now starts at offset 16.
+ *     - Doc: FlashConfig pin bytes are in the receiving target's encoding
+ *       (the GPIO number on ESP32; (port << 4) | pin on EFR32BG22).
+ *     - OD_CONFIG_MINOR_VERSION 6 -> 7: covers the FlashConfig additions
+ *       above. The minor is not carried in the outer packet, so a device
+ *       cannot see it and a config is not accepted or refused on it.
  *
  *   2.15 (2026-12-01)  -- the OpenDisplay standard (protocol.h 2.9 SECTION 11)
  *     - MINOR, additive: ManufacturerData.reserved[0] (0x02 byte 16) becomes
@@ -487,8 +522,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       15u
-#define OD_STRUCTS_VERSION_STR         "2.15"
+#define OD_STRUCTS_VERSION_MINOR       16u
+#define OD_STRUCTS_VERSION_STR         "2.16"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -523,10 +558,10 @@
 
 /* On-wire config-format version. UNLIKE OD_STRUCTS_VERSION / OD_PROTOCOL_VERSION,
  * these ARE transmitted / negotiated: OuterPacketHeader.version carries the
- * MAJOR byte. At 1.6 as of this header (the app's bundled config.yaml is at
+ * MAJOR byte. At 1.7 as of this header (the app's bundled config.yaml is at
  * minor 3 and must catch up). */
 #define OD_CONFIG_VERSION              1u   /* @doc "outer-packet major version byte" */
-#define OD_CONFIG_MINOR_VERSION        6u   /* @doc "config-format minor; backward-compatible additions" */
+#define OD_CONFIG_MINOR_VERSION        7u   /* @doc "config-format minor; backward-compatible additions" */
 
 /* CRC over the outer packet. CRC16-CCITT, poly 0x1021, init 0xFFFF, computed
  * over length+version+packets AS IF the 2-byte length field were 0x0000 (the
@@ -1380,31 +1415,52 @@ OD_STATIC_ASSERT(sizeof(struct NfcConfig) == 32, "NfcConfig wire size");
  * 0x2B  flash_config
  * ----------------------------------------------------------------------- */
 
-/** @enum FlashIcType  @width 1  @doc "External-flash IC type (FlashConfig.flash_ic_type)." */
+/** @enum FlashIcType  @width 1  @doc "What a FlashConfig record describes (FlashConfig.flash_ic_type). A device ignores a record whose value it does not know." */
 enum FlashIcType {
-    OD_FLASH_IC_AUTO = 0 /**< @doc "generic SPI-flash deep-sleep command flow" */
+    OD_FLASH_IC_AUTO    = 0, /**< @doc "generic SPI-flash deep-sleep command flow" */
+    OD_FLASH_IC_SD_CARD = 1  /**< @doc "SD / SDHC card socket; FlashConfig.mode selects the bus (0 = SPI). OD_FLASH_FLAG_ENABLED MUST be clear." @since 2.16 */
 };
 
-/* FlashConfig.flags @bits FlashFlags (bits 1-7 reserved). */
-#define OD_FLASH_FLAG_ENABLED          (1u << 0) /* @doc "must be set to enable flash pin config / deep-sleep sequencing" */
+/* FlashConfig.flags @bits FlashFlags (bit 1 and bits 4-7 reserved). */
+#define OD_FLASH_FLAG_ENABLED          (1u << 0) /* @doc "NOR enable: the record's pins carry an SPI NOR flash and the device may send it NOR commands (deep power-down, JEDEC id). MUST be clear when flash_ic_type is OD_FLASH_IC_SD_CARD" */
+#define OD_FLASH_FLAG_CD_ACTIVE_HIGH   (1u << 2) /* @doc "SD type: card_detect_pin reads HIGH when a card is present. Clear: it reads LOW when a card is present. Not read when card_detect_pin is 0x00 or 0xFF; a writer sets it to 0 then. Other types: 0." @since 2.16 */
+#define OD_FLASH_FLAG_CD_EXT_PULL      (1u << 3) /* @doc "SD type: the board pulls card_detect_pin itself; the device enables no internal pull on it. Clear: the device enables its internal pull toward the card-absent level while it samples the pin. Not read when card_detect_pin is 0x00 or 0xFF; a writer sets it to 0 then. Other types: 0." @since 2.16 */
 
 /** @struct FlashConfig  @packet 0x2B  @repeatable max=2
- *  @doc "External SPI flash deep-sleep pin sequencing. Up to 2 instances. 32
- *  bytes. Ignored when the enabled flag is clear." */
+ *  @doc "Wiring of external storage: an SPI NOR flash or an SD card socket. Up to 2
+ *  instances. 32 bytes. A device selects records by flash_ic_type and flags, never
+ *  by position or instance_number. NOR record: OD_FLASH_IC_AUTO with
+ *  OD_FLASH_FLAG_ENABLED set. SD record: OD_FLASH_IC_SD_CARD with
+ *  OD_FLASH_FLAG_ENABLED clear, mode 0, mosi_pin, sck_pin, cs_pin and miso_pin
+ *  not 0x00 or 0xFF, and, when power_pin names a pin, power_active 0 or 1. Any
+ *  other record is ignored and none of its pins is driven; this includes an
+ *  SD-type record with OD_FLASH_FLAG_ENABLED set and a record of a type the
+ *  device does not know. A device uses one NOR record that qualifies and the
+ *  first SD record that qualifies, in wire order, and ignores the rest. A device
+ *  with no SD support ignores SD records and drives none of their pins. BG22 and
+ *  nRF52840 / nRF54 firmware built before structs 2.16 sends NOR commands to the
+ *  first record with OD_FLASH_FLAG_ENABLED set (nRF: and with valid MOSI, SCK
+ *  and CS), whatever its type, so an SD record never sets it. Pin bytes are in
+ *  the receiving target's own encoding: the GPIO number on ESP32,
+ *  (port << 4) | pin on EFR32BG22." */
 struct FlashConfig {
     uint8_t instance_number;   /**< @doc "0-based flash-block index." */
-    uint8_t flash_ic_type;     /**< @enum FlashIcType @doc "flash IC type (reserved for future)." */
+    uint8_t flash_ic_type;     /**< @enum FlashIcType @doc "what the record describes." */
     uint8_t bus_instance;      /**< @doc "reserved for future bus binding." */
-    uint8_t flags;             /**< @bits FlashFlags @doc "flash flags (bitfield); bit0 must be set to enable." */
-    uint8_t mosi_pin;          /**< @doc "SPI MOSI pin (encoding target-defined, e.g. 0xPN)." */
+    uint8_t flags;             /**< @bits FlashFlags @doc "flash flags (bitfield): bit0 enables a NOR record and is clear in an SD record, bit1 is reserved, bit2 is the card-detect polarity, bit3 says the board pulls card-detect itself." */
+    uint8_t mosi_pin;          /**< @doc "SPI MOSI pin (SD: the card's CMD / DI)." */
     uint8_t sck_pin;           /**< @doc "SPI SCK pin." */
-    uint8_t cs_pin;            /**< @doc "SPI CS pin." */
-    uint8_t power_pin;         /**< @doc "optional power-enable pin (reserved in current firmware)." @default 0xFF */
-    uint8_t power_active;      /**< @enum ActiveLevel @doc "power-pin polarity (reserved in current firmware)." */
-    uint8_t power_on_delay_ms; /**< @unit ms @doc "power-on delay before first command (reserved)." */
-    uint8_t power_off_delay_ms; /**< @unit ms @doc "power-off delay after command (reserved)." */
-    uint8_t mode;              /**< @doc "flash mode selector (reserved for future)." */
-    uint8_t reserved[20];      /**< @reserved @doc "future flash extensions; must be 0." */
+    uint8_t cs_pin;            /**< @doc "SPI CS pin (SD: the card's DAT3 / CS)." */
+    uint8_t power_pin;         /**< @doc "SD type: pin that switches the card's supply. To switch the card off the device drives it to the level opposite power_active, never releases it, and holds it there through deep sleep. 0x00 AND 0xFF both mean the firmware cannot switch it. Other types: not read." @default 0xFF */
+    uint8_t power_active;      /**< @enum ActiveLevel @doc "SD type: level of power_pin that powers the card. Other types: not read." */
+    uint8_t power_on_delay_ms; /**< @unit ms @doc "not read for any type; a writer sets 0." */
+    uint8_t power_off_delay_ms; /**< @unit ms @doc "not read for any type; a writer sets 0." */
+    uint8_t mode;              /**< @doc "SD type: bus selector, 0 = SPI; any other value is reserved and the record is ignored. Other types: reserved, must be 0." */
+    uint8_t miso_pin;          /**< @doc "SPI MISO pin (SD: the card's DAT0 / DO); required for the SD type. 0x00 AND 0xFF both mean 'not wired' (was reserved[0])." @since 2.16 */
+    uint8_t wp_pin;            /**< @doc "NOR /WP (IO2) pin, held high by firmware that reads it; 0x00 AND 0xFF both mean 'not wired'. SD type: not read, write 0 (was reserved[1])." @since 2.16 */
+    uint8_t hold_pin;          /**< @doc "NOR /HOLD (IO3) pin, held high by firmware that reads it; 0x00 AND 0xFF both mean 'not wired'. SD type: not read, write 0 (was reserved[2])." @since 2.16 */
+    uint8_t card_detect_pin;   /**< @doc "SD type: card-detect input; its level with a card present is given by OD_FLASH_FLAG_CD_ACTIVE_HIGH. 0x00 AND 0xFF both mean 'not wired' (configs written before this field hold 0), so pin 0 cannot be named. Other types: must be 0 (was reserved[3])." @since 2.16 */
+    uint8_t reserved[16];      /**< @reserved @doc "future flash extensions; must be 0." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct FlashConfig) == 32, "FlashConfig wire size");
 

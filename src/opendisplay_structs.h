@@ -19,7 +19,7 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.17  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.18  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
  *   LAST CHANGED        2026-12-10
  *
@@ -66,9 +66,29 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.17)
+ *   Unreleased (since 2.18)
  *     - Add each payload-layout change here as it lands. On the next version bump,
  *       move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.18 (2026-12-10)  -- slideshow in the action table (0xB2)
+ *     - MINOR, additive: ActionTrigger 8 TIMER (awake period in minutes) and
+ *       9 WAKE (deep-sleep timer wake); ActionEffect 5 DISPLAY_NEXT,
+ *       6 DISPLAY_SHUFFLE and 7 DISPLAY_PREV (step back through the slots
+ *       recently queued) over the image-store slots; 0xB2 rules 9-12. No
+ *       byte of the packet or of any reply changes.
+ *     - Behaviour, rule 5: hold one event during a sequence, a queued
+ *       display or a refresh. The newest event wins.
+ *     - Behaviour, rule 9: discard events in claim mode and any held
+ *       event at claim entry. BOOT is gated.
+ *     - Rule 3: an INACTIVE entry with a known trigger still matches.
+ *       Its unknown steps act as delays. Rule 4 skips zero-step entries.
+ *       Rule 7 skips the last step's delay.
+ *     - ActionInfoResponse active and inactive count value support and
+ *       wrap modulo 256.
+ *     - Doc, image store: FlashSlotState BAD is reported by firmware (a
+ *       card store reports it for a file that does not fit the display);
+ *       FlashInfoResponse slot_stride describes the raw header allowance
+ *       and the SD sizing unit. slot_count is at most 240 (@max 240).
  *
  *   2.17 (2026-12-10)  -- panel candidate; pixel transform; temperature patch
  *     - MINOR, additive: config packet 0xB4 OD_PKT_DISPLAY_CANDIDATE
@@ -546,8 +566,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       17u
-#define OD_STRUCTS_VERSION_STR         "2.17"
+#define OD_STRUCTS_VERSION_MINOR       18u
+#define OD_STRUCTS_VERSION_STR         "2.18"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -1978,19 +1998,98 @@ OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size")
  *  3. UNKNOWN IS NOT BROKEN. An entry whose trigger or any step's effect this
  *     build does not know -- or cannot perform here (e.g. BUZZER on a board
  *     without one, TEMP_* with no temperature source) -- is ACCEPTED, kept,
- *     and counted INACTIVE: it never runs on this build, but a firmware that
- *     learns it starts running it with no config rewrite.
- *  4. MATCHING. An event (trigger, arg) starts the FIRST entry that is ENABLED,
- *     has that trigger, and whose trigger_arg is 0 ("any") or EQUALS arg.
- *     Equality, not a mask test. An entry with step_count 0 never runs.
- *  5. ONE AT A TIME. An event arriving while a sequence runs is DROPPED, not
- *     queued. Events are recorded at the edge and started from the main loop.
+ *     and counted INACTIVE. An unknown trigger is never raised, so its entry
+ *     never runs; an entry with a known trigger still matches (rule 4) and
+ *     runs, each step it cannot perform doing nothing but its delay. A
+ *     firmware that learns the value runs it with no config rewrite.
+ *  4. MATCHING. An event (trigger, arg) starts the FIRST enabled entry with
+ *     at least one step that has that trigger and whose trigger_arg is 0
+ *     ("any") or EQUALS arg. For BUTTON_PRESS any shared button bit also
+ *     matches. Entries with step_count 0 never shadow a later match.
+ *  5. ONE AT A TIME, ONE HELD. Events are recorded at arrival and started
+ *     from the main loop. An event that arrives while a sequence runs, a
+ *     display is queued or a refresh is in progress is HELD until those
+ *     clear. A host transfer alone does not hold an event: it starts,
+ *     and a slideshow step draws nothing (rule 11). A newer event replaces
+ *     the held one. A held HOST event survives disconnect. A config write
+ *     or clear discards the held event. Autonomous deep sleep waits for
+ *     a running sequence, a held event, a queued display or a refresh.
+ *     Forced low-battery sleep is exempt.
  *  6. The ENABLED bit is read LIVE before every step: a config write that
  *     clears it stops a sequence already running.
- *  7. Each step runs its effect, then waits delay_cs x 10 ms. Every step yields
- *     to the main loop, even with delay 0.
+ *  7. Each step runs its effect, then waits delay_cs x 10 ms; the delay of
+ *     an entry's LAST step is not waited. Every step yields to the main
+ *     loop, even with delay 0.
  *  8. TEMP_ENTER / TEMP_EXIT are EDGES, not levels; the first temperature
  *     sample after boot or a config write only sets the baseline.
+ *  9. CLAIM MODE. FIRE is refused at command admission. No entry runs in
+ *     claim mode. An event raised during claim mode is discarded at
+ *     arrival. Entering claim mode discards any held event.
+ * 10. TIMER and WAKE. Use the FIRST enabled TIMER entry with at least one
+ *     step: its trigger_arg is the period in minutes, 0 = no timer.
+ *     AWAKE time includes shallow sleep. Expiry is checked from the main
+ *     loop. Each elapsed AWAKE period raises TIMER with that entry's
+ *     trigger_arg. Periods elapsed between checks collapse into one
+ *     event. A due TIMER follows rule 5 and restarts its period when
+ *     raised.
+ *     The period also restarts at every start-up, deep-sleep wake and
+ *     config write. TIMER never wakes a device from deep sleep. A held
+ *     or started TIMER whose step draws nothing still spends its period,
+ *     including one that starts during a host transfer.
+ *     Each start-up raises at most one of WAKE, BUTTON_PRESS and BOOT.
+ *     Only a deep-sleep timer wake raises WAKE, once per wake. A timer
+ *     wake through an RTC power latch raises WAKE, not BOOT. Outside
+ *     claim mode, a button wake raises BUTTON_PRESS only if the pin maps
+ *     to a configured button, and a power-on or reset raises BOOT. On
+ *     EFR32BG22 an EM4 wake is a reset and raises BOOT outside claim mode.
+ *     A build that cannot raise WAKE counts it INACTIVE.
+ * 11. DISPLAY_NEXT / DISPLAY_SHUFFLE / DISPLAY_PREV use the slots of the
+ *     device's one image store; a build without one counts them INACTIVE.
+ *     A slot is PLAYABLE when CMD_FLASH_LIST (0x0048) would report it
+ *     VALID; while the store is not mounted (an SD-card store with no card
+ *     inserted) no slot is. A slot is QUEUED when the device accepts it
+ *     for display -- from NEXT, SHUFFLE, PREV, DISPLAY_SLOT or
+ *     CMD_FLASH_DISPLAY -- whether or not the refresh then completes.
+ *     A host transfer does not hold an event (rule 5). Each slideshow
+ *     step draws nothing during a transfer, a store transaction or display
+ *     work. Check transfer and transaction state before consulting or
+ *     pruning the playable mask. A skipped TIMER step spends its period.
+ *     NEXT queues the first playable slot after the cursor, wrapping.
+ *     SHUFFLE queues a random playable slot it has not queued this round.
+ *     A round ends when SHUFFLE has queued every playable slot other than
+ *     the one known to be on the panel. Slots drawn by other routes stay
+ *     unpicked until SHUFFLE queues them. The known panel slot is excluded
+ *     while another slot is playable. A SHUFFLE pick changes the round
+ *     and cursor only on queue acceptance. NEXT and SHUFFLE draw nothing
+ *     if no slot is playable or the only playable slot is known to be
+ *     on the panel. If the sole playable slot's panel identity is
+ *     invalidated (rule 12), either effect queues it for redraw.
+ *     DISPLAY_PREV steps back. The device remembers the slots most recently
+ *     queued, newest last. How many it keeps besides the current one is
+ *     the firmware's choice (at least 1; 7 in the reference firmware; not
+ *     on the wire). PREV queues the slot queued before the current one and
+ *     forgets the current one; a remembered slot that is no longer
+ *     playable is skipped. It draws nothing when no earlier slot is
+ *     remembered. PREV follows what was queued, not slot order, so it works
+ *     the same after NEXT and SHUFFLE. The slot it queues becomes the
+ *     cursor, so NEXT continues from there. A later NEXT or SHUFFLE picks
+ *     afresh and is remembered in turn. PREV leaves the round unchanged.
+ * 12. SLIDESHOW STATE is the CURSOR (the slot most recently queued), whether
+ *     the panel still shows it, the slots SHUFFLE has queued this round,
+ *     and the slots DISPLAY_PREV remembers. Starting any refresh clears
+ *     panel identity. Only successful completion of all passes of the
+ *     cursor slot sets it. A cursor change also clears panel identity.
+ *     Erasing the cursor slot, an armed upload committing to it, or a
+ *     detected change of store media (card removal or swap, or store
+ *     remount) also clears panel identity. These store changes preserve
+ *     the cursor, round and PREV memory.
+ *     Across deep sleep the build keeps each part it can retain. A lost
+ *     part starts afresh: NEXT at the first playable slot if the cursor
+ *     is lost, unknown panel identity, a new round or nothing remembered.
+ *     A config write and a CMD_FLASH_ERASE of all slots reset the state,
+ *     even when the erase fails partway through. Unclaim and factory reset
+ *     erase the store and reset the state. A slot that is not playable is
+ *     skipped. Nothing on the wire reports slideshow state.
  * Implementation notes (Firmware_Unified efr32bg22-slc, the only executor):
  * temperature is the DIE sensor polled every 2 s with NO hysteresis, so a
  * reading dithering at a window edge fires repeatedly; and the inside/outside
@@ -2009,7 +2108,9 @@ enum ActionTrigger {
     OD_ACTION_TRIG_NFC_FIELD    = 4, /**< @doc "NFC field-detect rising edge. arg unused (0)." */
     OD_ACTION_TRIG_HOST         = 5, /**< @doc "fired by CMD_ACTION_FIRE (0x004D). arg = host_id (low byte only; the opcode carries one byte), 0 = any." */
     OD_ACTION_TRIG_TEMP_ENTER   = 6, /**< @doc "temperature moved from outside to inside a window. arg low byte = min C, high byte = max C, both SIGNED int8, inclusive." */
-    OD_ACTION_TRIG_TEMP_EXIT    = 7  /**< @doc "temperature moved from inside to outside the window; arg as TEMP_ENTER." */
+    OD_ACTION_TRIG_TEMP_EXIT    = 7, /**< @doc "temperature moved from inside to outside the window; arg as TEMP_ENTER." */
+    OD_ACTION_TRIG_TIMER        = 8, /**< @doc "a period of AWAKE time elapsed. arg = period in minutes, 1..65535; 0 = no timer. Only the first enabled TIMER entry with at least one step is used. Never wakes a device from deep sleep. See 0xB2 rule 10." @since 2.18 */
+    OD_ACTION_TRIG_WAKE         = 9  /**< @doc "the device woke from deep sleep on its sleep timer; raised once per such wake. arg MUST be 0 (a non-zero value never matches). INACTIVE on a build that cannot raise it. See 0xB2 rule 10. Value 10 is unassigned." @since 2.18 */
 };
 
 /** @enum ActionEffect  @width 1
@@ -2019,7 +2120,10 @@ enum ActionEffect {
     OD_ACTION_EFF_LED          = 1, /**< @doc "one short flash on LED instance 0. arg0 = colour/channel byte (LedFlashPattern.color1 encoding), arg1 = brightness 1..16 (0 -> 1, >16 -> 16)." */
     OD_ACTION_EFF_LED_STOP     = 2, /**< @doc "stop LED instance 0. args unused." */
     OD_ACTION_EFF_DISPLAY_SLOT = 3, /**< @doc "queue image-store slot arg0 for display, as CMD_FLASH_DISPLAY (0x004B) does; silently skipped if that request would NACK. arg1 unused." */
-    OD_ACTION_EFF_BUZZER       = 4  /**< @doc "play melody id arg0. INACTIVE on a board without a buzzer." */
+    OD_ACTION_EFF_BUZZER       = 4, /**< @doc "play melody id arg0. INACTIVE on a board without a buzzer." */
+    OD_ACTION_EFF_DISPLAY_NEXT = 5, /**< @doc "queue the next playable image-store slot after the cursor, wrapping. arg0 and arg1 are reserved: write 0; the device ignores them. INACTIVE on a build without an image store. See 0xB2 rules 11-12." @since 2.18 */
+    OD_ACTION_EFF_DISPLAY_SHUFFLE = 6, /**< @doc "queue a random playable image-store slot SHUFFLE has not yet queued this round, excluding the slot known to be on the panel while another is playable. Arguments and INACTIVE as DISPLAY_NEXT." @since 2.18 */
+    OD_ACTION_EFF_DISPLAY_PREV = 7 /**< @doc "step back: queue the slot queued before the current one, from the device's memory of recently queued slots. Draws nothing when no earlier slot is remembered. Arguments and INACTIVE as DISPLAY_NEXT. See 0xB2 rule 11." @since 2.18 */
 };
 
 /* Step ceiling per entry: entry_len is therefore at most 6 + 8*4 = 38 bytes. */
@@ -2190,7 +2294,7 @@ OD_STATIC_ASSERT(sizeof(struct AuthProof) == 32, "AuthProof wire size");
  *  an erase (FREE 0xFF -> WRITING 0xFE -> VALID 0xFC -> BAD 0x00). Any other
  *  value is not displayable." */
 enum FlashSlotState {
-    OD_FLASH_SLOT_BAD     = 0x00, /**< @doc "marked unusable (reserved; current firmware never writes it)." */
+    OD_FLASH_SLOT_BAD     = 0x00, /**< @doc "unusable: reported for a raw slot whose header says VALID but whose length or header check fails, and by an SD card store for a file that does not fit the display. Firmware never writes this value to flash." */
     OD_FLASH_SLOT_VALID   = 0xFC, /**< @doc "holds a complete frame; digest is its CRC-32." */
     OD_FLASH_SLOT_WRITING = 0xFE, /**< @doc "a write started and never finished (torn or aborted); reusable as free." */
     OD_FLASH_SLOT_FREE    = 0xFF  /**< @doc "erased / never written." */
@@ -2202,8 +2306,8 @@ enum FlashSlotState {
  *  meaningful." */
 struct FlashInfoResponse {
     uint8_t  mounted;     /**< @min 0 @max 1 @doc "1 = image store usable." */
-    uint8_t  slot_count;  /**< @max 32 @doc "number of slots (<= OD_FLASH_MAX_SLOTS)." */
-    uint32_t slot_stride; /**< @endian le @doc "bytes per slot, a whole number of 4 KiB sectors, INCLUDING the 32-byte slot header (max frame = slot_stride - 32)." */
+    uint8_t  slot_count;  /**< @max 240 @doc "number of slots: as many as fit, at most 240 on every store (slot indices 0x00-0xEF)." */
+    uint32_t slot_stride; /**< @endian le @doc "raw store: bytes per slot in whole 4 KiB sectors, including the raw slot header (32 bytes on BG22 and ESP32, 256 on nRF52840). SD card: frame size + 32 rounded up to 4096, a sizing unit; each file holds a 24-byte header and the frame. The device confirms frame fit by accepting the upload." */
     uint32_t capacity;    /**< @endian le @doc "flash part size in bytes." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct FlashInfoResponse) == 10, "FlashInfoResponse wire size");
@@ -2225,8 +2329,8 @@ OD_STATIC_ASSERT(sizeof(struct FlashSlotRecord) == 6, "FlashSlotRecord wire size
  *  first 7 bytes is unaffected by `tables`." */
 struct ActionInfoResponse {
     uint8_t entries;      /**< @doc "structurally valid entries loaded (= active + inactive)." */
-    uint8_t active;       /**< @doc "entries this build can run." */
-    uint8_t inactive;     /**< @doc "valid entries with an unknown or unperformable trigger/effect." */
+    uint8_t active;       /**< @doc "valid entries whose trigger and every effect this build supports, regardless of enabled state or matching. Wraps modulo 256." */
+    uint8_t inactive;     /**< @doc "valid entries with an unsupported trigger or effect. Wraps modulo 256. To probe one value, write the current config with only 0xB2 replaced by a table under 256 entries using known-supported values for everything else. Read CMD_ACTION_INFO (0x004C), then restore the original config." */
     uint8_t rejected;     /**< @doc "malformed entries skipped; each drops only itself and the walk continues." */
     uint8_t last_trigger; /**< @enum ActionTrigger @doc "trigger that last started a sequence; 0 = none yet." */
     uint8_t fire_count;   /**< @doc "sequences started, mod 256." */

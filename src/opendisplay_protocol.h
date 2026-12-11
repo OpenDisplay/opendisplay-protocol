@@ -9,7 +9,7 @@
  *   image PIPE. A new engineer or an AI agent should be able to implement a
  *   fully-correct client from THIS FILE ALONE, without reading firmware.
  *
- *   OD_PROTOCOL_VERSION 2.10  (MAJOR.MINOR; see VERSIONING POLICY below)
+ *   OD_PROTOCOL_VERSION 2.11  (MAJOR.MINOR; see VERSIONING POLICY below)
  *   LAST CHANGED        2026-12-10
  *
  *   SECTION 11 defines OPENDISPLAY, the standard: the smallest feature set
@@ -55,9 +55,22 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.10)
+ *   Unreleased (since 2.11)
  *     - Add each further wire-spec change here as it lands. On the next version
  *       bump, move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.11 (2026-12-10)  -- action runner holds an event; slideshow
+ *     - Behaviour revision: CMD_ACTION_FIRE (0x004D) holds an event during
+ *       a sequence, a queued display or a refresh. A held FIRE survives
+ *       disconnect. Request and reply layouts are unchanged.
+ *     - Slideshow values are defined in opendisplay_structs.h 2.18.
+ *       CMD_ACTION_INFO (0x004C) stays 10 bytes. Its active and inactive
+ *       counts measure value support and wrap modulo 256. To probe one
+ *       value, write the current config with only 0xB2 replaced by a table
+ *       under 256 entries. Use known-supported values for everything else.
+ *       Read 0x004C, then restore the original config.
+ *     - Doc: 0x004C and 0x004D ACK on builds with the runner after
+ *       admission. Builds without the runner return a two-byte NACK.
  *
  *   2.10 (2026-12-10)  -- image store on an SD card; LIST paging
  *     - ADDITIVE: the image-store commands 0x0047-0x004B may be backed by
@@ -490,8 +503,8 @@
  * when to bump which number. This marker describes the spec and is NOT sent on
  * the wire (the negotiated 0x0080 PIPE_VERSION is a separate field). */
 #define OD_PROTOCOL_VERSION_MAJOR      2u
-#define OD_PROTOCOL_VERSION_MINOR      10u
-#define OD_PROTOCOL_VERSION_STR        "2.10"
+#define OD_PROTOCOL_VERSION_MINOR      11u
+#define OD_PROTOCOL_VERSION_STR        "2.11"
 
 /* ==========================================================================
  * SECTION 1 -- COMMAND OPCODES (16-bit, big-endian on the wire)
@@ -1046,10 +1059,15 @@
  *            (10 bytes; data layout = ActionInfoResponse, opendisplay_structs.h;
  *            2.4 firmware sent 9, without `tables`)
  *              entries      = structurally valid entries loaded from the table.
- *              active       = entries this build can run.
- *              inactive     = valid entries with a trigger or effect this build
- *                             does not know or cannot perform. active +
- *                             inactive == entries.
+ *              active       = valid entries whose trigger and every effect
+ *                             this build supports.
+ *              inactive     = valid entries with an unsupported trigger
+ *                             or effect.
+ *            These 8-bit value-support counts wrap modulo 256. Enable
+ *            flags and matching do not affect them. To probe one value,
+ *            write the current config with only 0xB2 replaced by a table
+ *            under 256 entries. Use known-supported values for everything
+ *            else. Read 0x004C, then restore the original config.
  *              rejected     = malformed entries skipped. A malformed entry
  *                             drops only itself; the walk continues.
  *              last_trigger = ActionTrigger that last started a sequence
@@ -1060,7 +1078,10 @@
  *              tables       = number of 0xB2 packets in the config; only the
  *                             first runs.
  *            All counters reset on boot and on every config write.
- * @errors:   none -- always ACKs (all zero with no table).
+ * @errors:   [0xFF][0x4C] from a build without the action runner. A build
+ *            with the runner ACKs once admitted by session and claim rules.
+ *            With no table, only last_temp_c can be nonzero. Temperature
+ *            polling updates it independently of the action table.
  * @state:    describes the FIRST 0xB2 packet only. A config carrying two runs
  *            the first and counts both in `tables` (see 0xB2 rule 1 in
  *            opendisplay_structs.h). Trigger entries for BUTTON_LONG count as
@@ -1075,15 +1096,16 @@
  * @opcode: 0x004D   @name: CMD_ACTION_FIRE   @dir: host->device
  * @request:  [0x00][0x4D][host_id:1]   host_id optional; absent = 0.
  * @response: [0x00][0x4D][host_id:1]
- * @errors:   none -- always ACKs.
- * @state:    RECORDS an OD_ACTION_TRIG_HOST event with arg = host_id; the
- *            action runner picks it up on its next service pass and starts the
- *            first ENABLED HOST entry whose trigger_arg is 0 ("any") or equals
- *            host_id. The ACK therefore means "recorded", NOT "matched" or
- *            "ran" -- confirm with 0x004C (fire_count / last_trigger). The
- *            event is DROPPED if a sequence is already running, and a second
- *            FIRE before the service pass replaces the first. host_id is one
- *            byte, so a HOST entry with trigger_arg > 0x00FF can never fire.
+ * @errors:   [0xFF][0x4D] from a build without the action runner. A build
+ *            with the runner ACKs once admitted by session and claim rules.
+ * @state:    Claim mode refuses FIRE at admission as for any gated
+ *            command (SECTION 10, [0xFF][0x4D][0xFD]). An ACK means the
+ *            HOST event with arg = host_id was recorded (held or started).
+ *            See 0xB2 rules 4, 5 and 9 for matching, holding and claim
+ *            entry. Use 0x004C (fire_count / last_trigger) to see whether
+ *            a sequence started. A held FIRE survives host disconnect.
+ *            host_id is one byte, so a HOST entry with trigger_arg >
+ *            0x00FF can never fire.
  * @collision: hosts SHOULD use host_id 0x00..0xFD. The ACKs for 0xFE / 0xFF,
  *            [0x00][0x4D][0xFE|0xFF], are byte-identical to the session gate's
  *            plaintext auth-required / refusal frames [0x00][cmd_lo][0xFE|0xFF].

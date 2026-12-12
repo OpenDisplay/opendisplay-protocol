@@ -21,7 +21,7 @@
  *
  *   OD_STRUCTS_VERSION  2.18  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
- *   LAST CHANGED        2026-12-11
+ *   LAST CHANGED        2026-12-12
  *
  *   The two version schemes carried here are DISTINCT (see §6 Q2 of the plan):
  *     - OD_STRUCTS_VERSION_* : documents this spec file, like protocol.h's
@@ -85,6 +85,10 @@
  *       consecutive TIMER slides.
  *     - BEHAVIOUR: a refused config write leaves held events, ENABLED,
  *       the temperature baseline and the TIMER period unchanged.
+ *     - Doc: 0xB2 rule 10. WAKE is raised at most once per timer wake. A
+ *       device with a connection window raises it when the window closes
+ *       with no host connected; a wake in which a host connects, or which
+ *       ends in low-battery sleep, raises no WAKE.
  *     - Add each payload-layout change here as it lands. On the next
  *       version bump, move these under "MAJOR.MINOR (YYYY-MM-DD)".
  *
@@ -2064,8 +2068,11 @@ OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size")
  *     The period also restarts at every start-up, deep-sleep wake and
  *     config commit. TIMER never wakes a device from deep sleep.
  *     Each start-up raises at most one of WAKE, BUTTON_PRESS and BOOT.
- *     Only a deep-sleep timer wake raises WAKE, once per wake. A timer
- *     wake through an RTC power latch raises WAKE, not BOOT. Outside
+ *     Only a deep-sleep timer wake raises WAKE, at most once per wake. A
+ *     device that advertises for a connection window after waking raises
+ *     it when that window closes with no host connected; a wake in which a
+ *     host connects, or which ends in low-battery sleep, raises no WAKE. A
+ *     timer wake through an RTC power latch raises WAKE, not BOOT. Outside
  *     claim mode, a button wake raises BUTTON_PRESS only if the pin maps
  *     to a configured button, and a power-on or reset raises BOOT. On
  *     EFR32BG22 an EM4 wake is a reset and raises BOOT outside claim mode.
@@ -2140,7 +2147,7 @@ enum ActionTrigger {
     OD_ACTION_TRIG_TEMP_ENTER   = 6, /**< @doc "temperature moved from outside to inside a window. arg low byte = min C, high byte = max C, both SIGNED int8, inclusive." */
     OD_ACTION_TRIG_TEMP_EXIT    = 7, /**< @doc "temperature moved from inside to outside the window; arg as TEMP_ENTER." */
     OD_ACTION_TRIG_TIMER        = 8, /**< @doc "a period of AWAKE time elapsed. arg = period in minutes, 1..65535; 0 = no timer. Only the first enabled TIMER entry with at least one step is used. The period restarts when the display queued by its step completes or when the step draws nothing. Never wakes a device from deep sleep. See 0xB2 rule 10." @since 1.7 */
-    OD_ACTION_TRIG_WAKE         = 9  /**< @doc "the device woke from deep sleep on its sleep timer; raised once per such wake. arg MUST be 0 (a non-zero value never matches). INACTIVE on a build that cannot raise it. See 0xB2 rule 10. Value 10 is unassigned." @since 1.7 */
+    OD_ACTION_TRIG_WAKE         = 9  /**< @doc "the device woke from deep sleep on its sleep timer; raised at most once per such wake. arg MUST be 0 (a non-zero value never matches). INACTIVE on a build that cannot raise it. See 0xB2 rule 10. Value 10 is unassigned." @since 1.7 */
 };
 
 /** @enum ActionEffect  @width 1

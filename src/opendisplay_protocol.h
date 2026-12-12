@@ -2204,6 +2204,10 @@
  *     or drive transfer or a store transaction (including ERASE) is in
  *     progress, while a display is queued or a refresh runs, or while a
  *     display pass reads the stored config.
+ *     A boot screen that has not started is not a queued display: it
+ *     reads the config when it draws. A device may still answer BUSY for
+ *     it, but only if the boot screen can draw while the connection
+ *     stays open.
  *     A host upload's refresh or store transaction ends no later than
  *     its 0x73 / 0x74.
  *     Staging chunks are exempt from BUSY. A refused write changes no

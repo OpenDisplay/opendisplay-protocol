@@ -89,6 +89,9 @@
  *       device with a connection window raises it when the window closes
  *       with no host connected; a wake in which a host connects, or which
  *       ends in low-battery sleep, raises no WAKE.
+ *     - BEHAVIOUR: 0xB4 rule 5. A probe that could not run because panel
+ *       power-up was refused is not held; the next use of drive data
+ *       attempts it again.
  *     - Add each payload-layout change here as it lands. On the next
  *       version bump, move these under "MAJOR.MINOR (YYYY-MM-DD)".
  *
@@ -1924,10 +1927,11 @@ OD_STATIC_ASSERT(sizeof(struct DisplayPanelHead) == 13, "DisplayPanelHead wire s
  *  4. While the alternate set is bound, a mode it lacks is absent:
  *     CMD_DRIVE_WRITE_START for it answers OD_ERR_DRIVE_BAD_MODE, and a
  *     partial upload answers as on a panel with no partial mode.
- *  5. The outcome of the probe (matched, did not match, did not run) is
- *     held in RAM and stands until the device resets or sleeps deeply: each
- *     boot or wake probes once. Before that it is discarded, so the next use
- *     of drive data probes again: (a) when the panel-presence check at boot
+ *  5. The outcome of an attempted probe (matched, did not match, failed) is
+ *     held in RAM until reset or deep sleep. If panel power-up is refused,
+ *     the default set is used for that load and the next use of drive data
+ *     attempts the probe again. A held outcome is also discarded, so the
+ *     next use probes again: (a) when the panel-presence check at boot
  *     fails (after a reset, BUSY does not reach the bound set's idle level
  *     within the device's limit), (b) on a BUSY timeout during a pass of the
  *     bound set (the wait that begins the pass or a BUSY step of the mode

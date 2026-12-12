@@ -10,7 +10,7 @@
  *   fully-correct client from THIS FILE ALONE, without reading firmware.
  *
  *   OD_PROTOCOL_VERSION 2.11  (MAJOR.MINOR; see VERSIONING POLICY below)
- *   LAST CHANGED        2026-12-11
+ *   LAST CHANGED        2026-12-12
  *
  *   SECTION 11 defines OPENDISPLAY, the standard: the smallest feature set
  *   every display and every client supports. Everything else is an extension.
@@ -106,6 +106,19 @@
  *       even with an unknown version or missing flags byte. A refused
  *       PRELOAD leaves the pending arm unchanged.
  *     - BEHAVIOUR: a config commit drops the volatile 0x0053 cycle.
+ *     - Doc: SEC2 refuses a command that needs a session with the
+ *       plaintext frame [0x00][cmd_echo][0xFE]; [0xFE][cmd_echo] is the
+ *       legacy form. 0x0052, 0x0053 and the 0x0049 / 0x004D collision
+ *       notes follow. No wire change.
+ *     - Doc: 0x0085. Unified refuses PIPELINED, ignores the START refresh
+ *       byte and takes one pass for a FAST sequence RECT. A refused START
+ *       may leave an earlier transfer running. No wire change.
+ *     - Doc: 0x0041, 0x0042 and 0x0052 replies are four bytes. The final
+ *       0x0042 reply reports the commit. No wire change.
+ *     - Doc: 0x004A. A missing completion notification leaves the outcome
+ *       unknown; confirm with LIST. No wire change.
+ *     - Doc: @targets of 0x0047-0x004D, 0x0084 and 0x0085 name the
+ *       Unified targets. No wire change.
  *     - Add each further wire-spec change here as it lands. On the next version
  *       bump, move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
  *
@@ -462,8 +475,8 @@
  *                  0xFF = NACK (RESP_NACK); a NACK's data[0] is often an
  *                         error code (OD_ERR_PARTIAL_* / OD_ERR_PIPE_START_* /
  *                         NFC_ERR_* / handler-local).
- *                  0xFE = auth required (RESP_AUTH_REQUIRED); sent for any
- *                         gated command when security is on but no session.
+ *                  0xFE = legacy auth required (RESP_AUTH_REQUIRED).
+ *                         SEC2 carries this value in data[0]; see AUTH GATING.
  *     - cmd_echo : the LOW byte of the command (RESP_* mirror the low byte of
  *                  the matching CMD_*; e.g. CMD_CONFIG_WRITE 0x0041 echoes
  *                  RESP_CONFIG_WRITE 0x41).
@@ -498,13 +511,12 @@
  *       on Firmware_Silabs, READ_MSD (0x44) is also plaintext.
  *
  *   AUTH GATING
- *     - When security is enabled, EVERY command except AUTHENTICATE requires a
- *       live authenticated session; otherwise the device replies
- *       [0xFE][cmd_echo] (RESP_AUTH_REQUIRED) and drops the request.
- *     - Firmware 3.x (SEC2, SECTION 10) replies [0x00][cmd_lo][0xFE] instead:
- *       a gated command on a claimed device with no live session. The plaintext
- *       set there is AUTHENTICATE (0x0050, refused), FIRMWARE_VERSION, READ_MSD,
- *       READ_IDENT and the SEC_* handshake opcodes (0x0054-0x0056).
+ *     - Firmware 3.x (SEC2, SECTION 10) drops a gated request that requires
+ *       a session and replies in plaintext [0x00][cmd_echo][0xFE]
+ *       (RESP_AUTH_REQUIRED). The plaintext set is AUTHENTICATE (0x0050,
+ *       refused), FIRMWARE_VERSION, READ_MSD, READ_IDENT and the SEC_*
+ *       handshake opcodes (0x0054-0x0056).
+ *     - The legacy two-byte auth refusal is [0xFE][cmd_echo].
  *
  *   CHUNK BUDGETS (max DATA bytes per frame, image/direct-write path)
  *     - Unencrypted : 230 bytes.
@@ -611,7 +623,8 @@
  *                 2 + 200 = 202); a short first chunk makes firmware take the
  *                 single-frame path and NACK the following 0x42 chunks.
  *              -> remaining bytes follow as CMD_CONFIG_CHUNK (0x0042) frames.
- * @response: [0x00][0x41] on accept (or after last chunk).
+ * @response: [0x00][0x41][0x00][0x00] on accept of the write or first chunk.
+ *            A chunked write commits on the final 0x0042; see its response.
  *            [0xFF][0x41] on error, with the suffix below where applicable.
  * @errors:   NACK on malformed TLV, size overflow or bad chunk sequencing.
  *            Typed NACK: [0xFF][0x41][err][0x00] (SECTION 4g).
@@ -634,8 +647,9 @@
  * @opcode: 0x0042   @name: CMD_CONFIG_CHUNK   @dir: host->device
  * @request:  [0x00][0x42][chunk_data...]  (up to 200 bytes; continuation of a
  *            chunked CONFIG_WRITE started at 0x0041).
- * @response: [0x00][0x42] per accepted chunk; final chunk commits + reloads
- *            config. [0xFF][0x42] on overflow / no active write / bad total.
+ * @response: [0x00][0x42][0x00][0x00] per accepted chunk; final chunk
+ *            commits + reloads config.
+ *            [0xFF][0x42] on overflow / no active write / bad total.
  * @errors:   NACK if no active chunked write, or received > declared total;
  *            [0xFF][0x42][0x01][0x00] OD_ERR_CONFIG_WRITE_BUSY at commit
  *            during any transfer, store transaction, queued display or
@@ -783,7 +797,7 @@
 /* --------------------------------------------------------------------------
  * IMAGE STORE + ACTION FAMILY  (0x0047 .. 0x004D)            @since 2.4
  *
- * Seven opcodes over two device-local subsystems that ship together:
+ * Seven opcodes over two device-local subsystems:
  *   - an IMAGE STORE: numbered slots of panel-ready frames, so an image can
  *     be uploaded once and shown later -- by command (0x004B) or by an
  *     action -- with no host connected. Raw slots in flash (external SPI
@@ -800,9 +814,10 @@
  *     bare frame listed in its block, and the device reports no reason.
  *   - GATING is the ordinary session gate: with encryption enabled an
  *     unauthenticated caller gets RESP_AUTH_REQUIRED. None is plaintext-exempt.
- *   - A target without the store does not route these opcodes; they get the
- *     unknown-opcode treatment: [0xFF][cmd_lo] from Firmware_Unified 3.3.2,
+ *   - A target without the store does not route 0x0047-0x004B. The
+ *     unknown-opcode reply is [0xFF][cmd_lo] from Firmware_Unified 3.3.2,
  *     silence before. Detect the store with CMD_FLASH_INFO (0x0047).
+ *     A build without an action runner may also NACK 0x004C and 0x004D.
  *     Handle session / gate refusals first: store presence is unknown;
  *     authenticate and probe again when admitted. [0x00][0x47] with at
  *     least 10 data bytes means present. Only an admitted bare
@@ -820,9 +835,8 @@
  *     and xorout 0xFFFFFFFF) over the slot's stored payload: the UNCOMPRESSED
  *     panel-ready frame (the device stores after inflating), so a host can
  *     predict it before uploading.
- * Targets with a store: efr32bg22-slc and nordic-zephyr (raw slots in SPI
- * NOR), esp32-idf (2.10: raw slots in its own flash, or an SD card). The
- * @targets lines below name only the first.
+ * Targets with a store: efr32bg22-slc and nordic-zephyr nRF52840 (raw
+ * slots in SPI NOR), esp32-idf (raw slots in its own flash, or an SD card).
  *
  * CARD STORE (OD_FLASH_BACKEND_SD_CARD)                           @since 2.10
  * Same commands and bytes as a raw-slot store; a slot is a file on the card.
@@ -945,8 +959,7 @@
  *            A config commit remounts the raw store (SECTION 4g).
  *            Committed card files stay. INFO, LIST, ERASE and DISPLAY use
  *            their normal mounted and busy rules without changing arms.
- * @targets:  Unified (efr32bg22-slc, built with OD_CAP_IMGSTORE)
- *            (NOT Firmware, NOT NRF54, NOT Silabs, NOT NRF52811)
+ * @targets:  Unified (esp32-idf, nordic-zephyr nRF52840, efr32bg22-slc)
  * @since:    2.4
  * -------------------------------------------------------------------------- */
 #define CMD_FLASH_INFO                 0x0047u
@@ -983,7 +996,7 @@
  * @errors:   [0xFF][0x48] when the store is not mounted (card store: no
  *            usable card), or while an upload is being stored (2.10: on
  *            every target; before it efr32bg22-slc listed).
- * @targets:  Unified (efr32bg22-slc, OD_CAP_IMGSTORE)
+ * @targets:  Unified (esp32-idf, nordic-zephyr nRF52840, efr32bg22-slc)
  * @since:    2.4
  * -------------------------------------------------------------------------- */
 #define CMD_FLASH_LIST                 0x0048u
@@ -1009,13 +1022,11 @@
  *            Unclaim leaves the store untouched. Size the card ACK
  *            timeout for file deletion latency. On partial failure,
  *            earlier slots stay erased.
- * @collision: the ERASE_ALL ACK [0x00][0x49][0xFF] is byte-identical to the
- *            session gate's plaintext refusal frame [0x00][cmd_lo][0xFF]
- *            (decrypt / integrity failure). Inside a live session the real ACK
- *            arrives ENCRYPTED, so a plaintext 3-byte [00][49][FF] is the gate
- *            refusal; with no session it is the ACK. A host that cannot tell
- *            which applies should confirm with CMD_FLASH_LIST.
- * @targets:  Unified (efr32bg22-slc, OD_CAP_IMGSTORE)
+ * @collision: the ERASE_ALL ACK [0x00][0x49][0xFF] also matches the legacy
+ *            plaintext decrypt refusal. A host that cannot tell which
+ *            applies should confirm with CMD_FLASH_LIST. SEC2 seals the ACK
+ *            on a live BLE session and uses SECTION 10 for record refusals.
+ * @targets:  Unified (esp32-idf, nordic-zephyr nRF52840, efr32bg22-slc)
  * @since:    2.4
  * -------------------------------------------------------------------------- */
 #define CMD_FLASH_ERASE                0x0049u
@@ -1102,9 +1113,10 @@
  *                (the commit failed: a flash, card write or close error). The
  *                slot then reads FREE or WRITING on raw slots. On a card,
  *                see the STORED UPLOAD cleanup rule. The slot can be reused.
- *              - No 0x73 / 0x74 by the completion timeout, or [0xFF][0x72]
- *                after [0x00][0x72] (Direct) or [0xFF][0x82] after
- *                [0x00][0x82] (PIPE), means not stored. Confirm with LIST.
+ *              - No 0x73 / 0x74 by the completion timeout leaves the
+ *                outcome unknown. Confirm slot state and digest with LIST.
+ *                [0xFF][0x72] after [0x00][0x72] (Direct) or [0xFF][0x82]
+ *                after [0x00][0x82] (PIPE) reports failure.
  *              - When opening a card slot fails, CMD_FLASH_INFO tells a
  *                missing card (mounted = 0) from a full or failing one
  *                (mounted = 1).
@@ -1127,7 +1139,7 @@
  *            Allow 130 s after the END ACK for store completion. Commit
  *            writes the slot header or writes the file header and closes
  *            the file.
- * @targets:  Unified (efr32bg22-slc, OD_CAP_IMGSTORE)
+ * @targets:  Unified (esp32-idf, nordic-zephyr nRF52840, efr32bg22-slc)
  * @since:    2.4
  * -------------------------------------------------------------------------- */
 #define CMD_FLASH_PRELOAD              0x004Au
@@ -1148,7 +1160,7 @@
  * @state:    one pending display at a time: a second request before the queued
  *            one starts replaces it. The display effect of an action (0xB2
  *            OD_ACTION_EFF_DISPLAY_SLOT) goes through the same queue.
- * @targets:  Unified (efr32bg22-slc, OD_CAP_IMGSTORE)
+ * @targets:  Unified (esp32-idf, nordic-zephyr nRF52840, efr32bg22-slc)
  * @since:    2.4
  * -------------------------------------------------------------------------- */
 #define CMD_FLASH_DISPLAY              0x004Bu
@@ -1196,7 +1208,7 @@
  *            opendisplay_structs.h). Trigger entries for BUTTON_LONG count as
  *            inactive; temperature triggers fire on the edge and re-arm 3 C
  *            past it.
- * @targets:  Unified (efr32bg22-slc, OD_CAP_IMGSTORE)
+ * @targets:  Unified (esp32-idf, efr32bg22-slc)
  * @since:    2.4
  * -------------------------------------------------------------------------- */
 #define CMD_ACTION_INFO                0x004Cu
@@ -1215,11 +1227,11 @@
  *            a sequence started. A held FIRE survives host disconnect.
  *            host_id is one byte, so a HOST entry with trigger_arg >
  *            0x00FF can never fire.
- * @collision: hosts SHOULD use host_id 0x00..0xFD. The ACKs for 0xFE / 0xFF,
- *            [0x00][0x4D][0xFE|0xFF], are byte-identical to the session gate's
- *            plaintext auth-required / refusal frames [0x00][cmd_lo][0xFE|0xFF].
+ * @collision: hosts SHOULD use host_id 0x00..0xFD. The ACK for 0xFE matches
+ *            the SEC2 plaintext auth refusal [0x00][0x4D][0xFE]. The ACK
+ *            for 0xFF matches the legacy plaintext decrypt refusal.
  * @purpose:  exercise a table without the physical event it is written for.
- * @targets:  Unified (efr32bg22-slc, OD_CAP_IMGSTORE)
+ * @targets:  Unified (esp32-idf, efr32bg22-slc)
  * @since:    2.4
  * -------------------------------------------------------------------------- */
 #define CMD_ACTION_FIRE                0x004Du
@@ -1262,13 +1274,12 @@
  *            ignored today; senders SHOULD send none.
  * @response: FIRE-AND-FORGET (same acknowledgement model as CMD_DEEP_SLEEP
  *            0x0053):
- *              [0x00][0x52]              ACK is QUEUED on latch HW but usually
- *                                        dies in the TX buffer before the rail
- *                                        is cut (~100 ms later). Expected, NOT
- *                                        a bug; senders MUST NOT wait for it --
- *                                        treat transmit as "delivered".
+ *              [0x00][0x52][0x00][0x00]  ACK is QUEUED on latch HW. The device
+ *                                        allows up to 100 ms to flush it before
+ *                                        cutting power. Treat transmit as
+ *                                        "delivered" if the ACK is lost.
  *              [0xFF][0x52][0x00][0x00]  no power latch on this target.
- *              [0xFE][0x52]              auth required (no live session).
+ *              [0x00][0x52][0xFE]        SEC2 auth required (SECTION 10).
  * @errors:   NACK data[0] scoped to opcode 0x52 (OD_ERR_POWER_OFF_*, see
  *            SECTION 4d): 0x00 UNSUPPORTED (no power latch). A target that
  *            refuses 0x52 may still accept 0x53 deep sleep -- do not conflate
@@ -1280,7 +1291,8 @@
  *            a MOSFET-latch board stays powered and parks in deep sleep.
  * @limits:   trailing payload reserved/ignored.
  * @targets:  Firmware (ESP32 with a D-FF or MOSFET power latch). All other
- *            targets (non-latch/mains ESP32, Silabs, nRF) NACK [0xFF][0x52][0x00].
+ *            targets (non-latch/mains ESP32, Silabs, nRF) send the four-byte
+ *            UNSUPPORTED NACK above.
  * @since:    new in 2.1 -- splits the hard rail-cut out of CMD_DEEP_SLEEP so
  *            latch HW gets timed-wake sleep via 0x0053 and an explicit,
  *            capability-gated hard-off via 0x0052.
@@ -1357,7 +1369,7 @@
  *              [0xFF][0x53][0x04][0x00]  extended form: PERSIST write failed.
  *              [0xFF][0x53][0x00][0x00]  unsupported target (nRF; may instead
  *                                        stay silent and log).
- *              [0xFE][0x53]              auth required (no live session).
+ *              [0x00][0x53][0xFE]        SEC2 auth required (SECTION 10).
  * @errors:   NACK data[0] scoped to opcode 0x53 (OD_ERR_DEEP_SLEEP_*, see
  *            SECTION 4c): 0x00 UNSUPPORTED, 0x01 DISABLED
  *            (deep_sleep_time_seconds == 0), 0x02 NOT_BATTERY (power_mode
@@ -1825,7 +1837,7 @@
  *            sequence can leave the panel powered, mid-refresh, or driven with
  *            a DC-imbalanced waveform, which degrades e-paper over time.
  *            Prefer an explicit CLOSE rather than relying on disconnect.
- * @targets:  Silabs      (NOT Firmware, NOT NRF54, NOT NRF52811)
+ * @targets:  Unified (esp32-idf, nordic-zephyr, efr32bg22-slc) | Silabs
  * @since:    2.3 (shipped first in the Firmware_Silabs vendored copy; folded
  *            back here for parity)
  * -------------------------------------------------------------------------- */
@@ -1875,10 +1887,8 @@
  *
  *       WHY NOT JUST REUSE 0x0070. The mode has to be known at START: this
  *       driver uploads the waveform as part of the init sequence, BEFORE the
- *       frame. 0x0072 END already carries a `refresh` byte, but it arrives
- *       after the pixels are in the panel, which is a leftover from bb_epaper
- *       re-sending the init at refresh time. `refresh` is carried here at START
- *       instead, which is where it can still affect anything.
+ *       frame. The selected drive mode names the waveform. The START
+ *       `refresh` byte is ignored; send 0.
  *
  *       MULTI-PASS IS ONE TRANSFER, NOT THREE. A 3-pass mode drives the panel
  *       three times with different pixel data; the host declares
@@ -1895,10 +1905,8 @@
  *       command's ACK.
  *
  * @flags: bit0 COMPRESSED  payload carries uncompressed_size + zlib stream
- *         bit1 PIPELINED   data arrives via 0x81 windowed frames, not 0x71.
- *                          Only legal where 0x0080 is supported -- which is
- *                          Firmware ONLY; Silabs/NRF54/NRF52811 must leave this
- *                          clear and stream over 0x0071.
+ *         bit1 PIPELINED   refused UNSUPPORTED on Unified, even on a build
+ *                          that implements 0x0080. Leave clear.
  *         bit2 INLINE_LUT  the stream starts with rsv (LE) bytes of raw tables
  *                          that stand in for the stored 0xAF slots (targets
  *                          with a waveform cache; others refuse UNSUPPORTED).
@@ -1928,11 +1936,11 @@
  *                          left as it is. The stream is a w x h frame at the
  *                          mode's colour_scheme (packed as a whole frame of
  *                          that size), size = passes * bytes(w,h); a FAST
- *                          SEQUENCE mode streams the rectangle's old plane
- *                          then its new plane per pass (x2). A built-in
- *                          controller FAST mode streams the new plane only and
- *                          uses its own record (THE ASK above). Every pass
- *                          uses the same rectangle.
+ *                          SEQUENCE mode must have one pass and streams the
+ *                          rectangle's old plane then its new plane (x2).
+ *                          A built-in controller FAST mode streams the new
+ *                          plane only and uses its own record (THE ASK above).
+ *                          Every pass uses the same rectangle.
  *                          Rules, checked at START before any step of the
  *                          requested pass is sent. Binding may probe first:
  *                            - requires bit3 ETAG with a non-zero claim:
@@ -1961,8 +1969,8 @@
  * @rsv:   2 bytes, must be 0 unless INLINE_LUT. (Per-upload temperature was a candidate here;
  *         resolved instead by device-side temp_policy enforcement + the ACK's
  *         temp_c -- see @response.)
- * @state: a new START aborts any in-flight transfer. Data flows via 0x0071
- *         (or 0x0081 when PIPELINED), and the session finalises with 0x0072.
+ * @state: a START that takes ownership aborts any in-flight transfer.
+ *         Data flows via 0x0071, and the session finalises with 0x0072.
  *         A sequence containing an escape this target does not implement is
  *         refused AT START with 0x07 SEQ_UNSUPPORTED, without sending any
  *         step of the refused sequence. Panel power-up, a separate binding
@@ -1971,14 +1979,14 @@
  * @timing: a pass boundary is a panel REFRESH and can land on ANY data chunk;
  *         hosts must size per-chunk ack timeouts for the slowest declared
  *         mode, not for link latency (observed refreshes: ~2.5 s to 35 s).
- * @targets:  Silabs   (Firmware/NRF54/NRF52811: pending)
+ * @targets:  Unified (esp32-idf, nordic-zephyr, efr32bg22-slc) | Silabs
  * @since:    2.3 (DRIVER_MIGRATION.md Rev 2)
  * -------------------------------------------------------------------------- */
 #define CMD_DRIVE_WRITE_START          0x0085u
 
 /* CMD_DRIVE_WRITE_START flags (request byte 4). */
 #define DRIVE_WRITE_FLAG_COMPRESSED    0x01u
-#define DRIVE_WRITE_FLAG_PIPELINED     0x02u   /* Firmware target only */
+#define DRIVE_WRITE_FLAG_PIPELINED     0x02u   /* refused on Unified */
 #define DRIVE_WRITE_FLAG_ETAG          0x08u   /* old_etag:4 BE after the header (2.5) */
 #define DRIVE_WRITE_FLAG_RECT          0x10u   /* x,y,w,h:2 LE each after old_etag (2.6) */
 #define DRIVE_WRITE_FLAG_RESERVED      0xE0u   /* bits 5-7: refused BAD_ARGS (2.5) */
@@ -1986,12 +1994,12 @@
 /* ==========================================================================
  * SECTION 2 -- RESPONSE / STATUS BYTES (8-bit)
  * ==========================================================================
- * A response frame is [status][cmd_echo][data]. The status byte is one of the
- * three shared values; cmd_echo is the low byte of the command, and the RESP_*
- * echo constants below mirror that low byte.
+ * A response frame is [status][cmd_echo][data]. cmd_echo is the low byte of
+ * the command, as are the RESP_* echo constants below. SEC2 auth refusals
+ * carry RESP_AUTH_REQUIRED in data[0] (SECTION 10).
  * ========================================================================== */
 
-/* Shared status byte (frame position 0). */
+/* Shared response values. SEC2 uses RESP_AUTH_REQUIRED at frame position 2. */
 #define RESP_ACK                       0x00u   /* success */
 #define RESP_NACK                      0xFFu   /* failure; data[0] often an error code */
 #define RESP_AUTH_REQUIRED             0xFEu   /* gated command sent without a live session */

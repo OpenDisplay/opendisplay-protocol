@@ -92,6 +92,8 @@
  *     - BEHAVIOUR: 0xB4 rule 5. A probe that could not run because panel
  *       power-up was refused is not held; the next use of drive data
  *       attempts it again.
+ *     - Doc: 0xB2 rule 8. Only the first 16 TEMP entries with at least one
+ *       step are watched; later ones count INACTIVE.
  *     - Add each payload-layout change here as it lands. On the next
  *       version bump, move these under "MAJOR.MINOR (YYYY-MM-DD)".
  *
@@ -2056,6 +2058,8 @@ OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size")
  *     loop, even with delay 0.
  *  8. TEMP_ENTER / TEMP_EXIT are EDGES, not levels; the first temperature
  *     sample after boot or a config commit only sets the baseline.
+ *     Only the first 16 TEMP entries with at least one step are watched;
+ *     later ones count INACTIVE.
  *  9. CLAIM MODE. FIRE is refused at command admission. No entry runs in
  *     claim mode. An event raised during claim mode is discarded at
  *     arrival. Entering claim mode discards any held event.

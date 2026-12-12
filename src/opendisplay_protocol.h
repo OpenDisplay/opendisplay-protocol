@@ -60,6 +60,13 @@
  *       below OD_FLASH_SLOT_COUNT_MAX; a build that has one must cap
  *       slot_count at it. No wire change: hosts already take the slot
  *       range from slot_count.
+ *     - Doc: unclaim keeps stored images. Only factory reset erases the
+ *       raw-slot store or deletes the card's /OD files; 0x0057 UNCLAIM
+ *       scrubs the secrets and the key and leaves the image store as it
+ *       is. Corrects the 2.10 text, which named unclaim beside factory
+ *       reset; no firmware erased images on unclaim. A raw-store factory
+ *       reset erases every slot and may keep the superblock. No wire
+ *       change.
  *     - BEHAVIOUR: select the lowest qualifying instance for SD and NOR.
  *       Conflicting ties disable SD storage or NOR deep power-down.
  *     - BEHAVIOUR: READ_IDENT byte 2 (proto_minor) now reports the
@@ -865,11 +872,11 @@
  *   - The device deletes a slot's file only on CMD_FLASH_ERASE, at the START
  *     of an upload armed for that slot and when it fails or is aborted
  *     (STORED UPLOAD). Config commits obey SECTION 4g. Other files stay.
- *     Files that no longer fit read BAD. Unclaim or factory reset deletes
+ *     Files that no longer fit read BAD. Factory reset deletes
  *     every /OD/NNN.ODF, as FLASH_ERASE_ALL does, and then /OD if empty.
- *     A card that is not inserted at that moment keeps
- *     its images. The device never formats a card and never touches other
- *     files.
+ *     Unclaim deletes nothing. A card that is not inserted at a factory
+ *     reset keeps its images. The device never formats a card and never
+ *     touches other files.
  *   - A card is removable and NOT encrypted: whoever holds it can read or
  *     replace the images. The device opens it afresh for each command, so
  *     every reply describes the card in the socket at that moment; only
@@ -997,10 +1004,11 @@
  *            Raw FLASH_ERASE_ALL erases one 4 KiB header sector per slot.
  *            From INFO, wait slot_count x 0.4 s + 20 s (96 s of erase
  *            time at 240 slots, plus 20 s overhead).
- *            Unclaim and factory reset erase the whole raw-store region,
- *            even when unmounted. Size the card ACK timeout for file
- *            deletion latency. On partial failure, earlier slots stay
- *            erased.
+ *            Factory reset erases every slot of the raw store, headers
+ *            and payloads, even when unmounted; the superblock may stay.
+ *            Unclaim leaves the store untouched. Size the card ACK
+ *            timeout for file deletion latency. On partial failure,
+ *            earlier slots stay erased.
  * @collision: the ERASE_ALL ACK [0x00][0x49][0xFF] is byte-identical to the
  *            session gate's plaintext refusal frame [0x00][cmd_lo][0xFF]
  *            (decrypt / integrity failure). Inside a live session the real ACK
@@ -1493,8 +1501,8 @@
  * @state:    BLE only, claimed device with a live session. The device does the
  *            work and persists first, then replies. A lost ROTATE reply leaves
  *            the old key in force; the pending key dies with the session.
- *            UNCLAIM scrubs the secrets and the key. Firmware_Unified
- *            docs/SECURITY_V2.md section 11.
+ *            UNCLAIM scrubs the secrets and the key. It keeps stored
+ *            images. Firmware_Unified docs/SECURITY_V2.md section 11.
  * @targets:  Firmware_Unified 3.x (all targets)
  * @since:    2.8
  * -------------------------------------------------------------------------- */

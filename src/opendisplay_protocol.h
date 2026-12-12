@@ -119,6 +119,9 @@
  *       unknown; confirm with LIST. No wire change.
  *     - Doc: @targets of 0x0047-0x004D, 0x0084 and 0x0085 name the
  *       Unified targets. No wire change.
+ *     - BEHAVIOUR: 0x0084 OPEN may send a panel binding probe on a build
+ *       with panel candidates, even with flags bit 0 clear.
+ *     - Doc: the 0x0084 OPEN flags byte is optional; absent = 0.
  *     - Add each further wire-spec change here as it lands. On the next version
  *       bump, move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
  *
@@ -1791,13 +1794,13 @@
  *            so register sequences, init sequences and custom waveforms can be
  *            tried without a firmware rebuild.
  * @request:  [0x00][0x84][sub:1][args...]
- *              sub = 0x00 OPEN   [flags:1]
- *                      flags bit0 = after powering the rail and configuring
- *                                   SPI/GPIO, also run the driver's full panel
- *                                   init. Default (bit0 clear) brings up POWER
- *                                   AND PINS ONLY and sends nothing, so virgin
- *                                   register state is observable and the caller
- *                                   owns the whole sequence.
+ *              sub = 0x00 OPEN   [flags:1] (optional; absent = 0)
+ *                      flags bit0 = run the bound set's panel init up to the
+ *                                   image marker. With bit0 clear, OPEN brings
+ *                                   up the rail and configures SPI/GPIO.
+ *                                   On a build with panel candidates, OPEN
+ *                                   may also send a binding probe, even with
+ *                                   bit0 clear (0xB4, opendisplay_structs.h).
  *                    0x01 CMD    [cmd:1][data...]
  *                      cmd byte is clocked with D/C low, any trailing bytes
  *                      with D/C high (the usual command-then-parameters shape).

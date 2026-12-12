@@ -56,6 +56,10 @@
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
  *   Unreleased (since 2.11)
+ *     - Doc: 0x0047 slot_count. A firmware build may set a slot limit
+ *       below OD_FLASH_SLOT_COUNT_MAX; a build that has one must cap
+ *       slot_count at it. No wire change: hosts already take the slot
+ *       range from slot_count.
  *     - BEHAVIOUR: select the lowest qualifying instance for SD and NOR.
  *       Conflicting ties disable SD storage or NOR deep power-down.
  *     - BEHAVIOUR: READ_IDENT byte 2 (proto_minor) now reports the
@@ -777,8 +781,9 @@
  *     be uploaded once and shown later -- by command (0x004B) or by an
  *     action -- with no host connected. Raw slots in flash (external SPI
  *     NOR, or a partition of the chip's own flash) or (2.10) files on an SD
- *     card; as many slots as fit, up to 240 (2.10; raw slots stopped at 32
- *     before). A device has ONE store; 0x0047 says which kind;
+ *     card; as many slots as fit, up to 240 or the build's lower limit
+ *     (2.10; raw slots stopped at 32 before). A device has ONE store;
+ *     0x0047 says which kind;
  *   - an ACTION TABLE: config packet 0xB2 (ActionEntryHead/ActionStep in
  *     opendisplay_structs.h), trigger -> effect sequences the device runs
  *     locally. 0x004C/0x004D observe and exercise it.
@@ -884,7 +889,14 @@
  *                            flash fitted / probe failed / payload does not fit).
  *              slot_count  = number of slots: as many as fit, at most
  *                            OD_FLASH_SLOT_COUNT_MAX (240) (2.10; before it
- *                            at most OD_FLASH_MAX_SLOTS, 32).
+ *                            at most OD_FLASH_MAX_SLOTS, 32). A firmware
+ *                            build MAY set a lower limit of its own (a
+ *                            RAM-constrained target); a build that has one
+ *                            MUST cap slot_count at it, however many slots
+ *                            the flash could hold. The limit is at least 1
+ *                            and is not reported separately: a host takes
+ *                            the slot range from slot_count, never from
+ *                            capacity / slot_stride.
  *              slot_stride = bytes per slot, a whole number of 4 KiB sectors;
  *                            includes the store's slot header: 32 bytes on
  *                            efr32bg22-slc and esp32-idf, 256 on nRF52840.
@@ -1010,7 +1022,8 @@
 /* Slot ceiling of every store (@since 2.10): indices 0x00-0xEF. 0xF0-0xFF are
  * never slots, keeping slot ACKs clear of plaintext session statuses 0xFE
  * and 0xFF. ERASE_ALL and PRELOAD disarm use 0xFF. A store has as many
- * slots as fit, up to this. */
+ * slots as fit, up to this or the build's own lower limit (see 0x0047
+ * slot_count). */
 #define OD_FLASH_SLOT_COUNT_MAX        240u
 
 /* CMD_FLASH_INFO backend byte (reply byte 12), sent only by an SD-card store:

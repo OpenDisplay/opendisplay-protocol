@@ -95,7 +95,8 @@ def _swift_type(const: Const, group: Group) -> Optional[str]:
     iv = int(const.value, 16) if const.value[:2].lower() == "0x" else int(const.value)
     if _is_opcode_group(group) or iv > 0xFFFF:
         return "UInt32" if iv > 0xFFFF else "UInt16"
-    if iv > 0xFF:
+    # LIST capabilities and INFO flags are UInt16 masks, including their low bits.
+    if iv > 0xFF or const.name.startswith(("OD_STORE_CAP_", "OD_STORE_FLAG_")):
         return "UInt16"
     return "UInt8"
 

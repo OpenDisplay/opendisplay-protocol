@@ -19,9 +19,9 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.18  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.19  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
- *   LAST CHANGED        2026-12-12
+ *   LAST CHANGED        2026-12-13
  *
  *   The two version schemes carried here are DISTINCT (see §6 Q2 of the plan):
  *     - OD_STRUCTS_VERSION_* : documents this spec file, like protocol.h's
@@ -66,7 +66,22 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.18)
+ *   Unreleased (since 2.19)
+ *     - Add each payload-layout change here as it lands. On the next
+ *       version bump, move these under "MAJOR.MINOR (YYYY-MM-DD)".
+ *
+ *   2.19 (2026-12-13)  -- image storage, drive binding and actions
+ *     - MINOR, additive: FlashSlotState MEMBER (0xF8) reserves the raw
+ *       continuations of a validated named group. LIST records retain
+ *       their wire size and unknown states remain occupied and unavailable.
+ *     - BEHAVIOUR: 0xB4 rules 8-9 cover named binding demand. 0xB2 rules
+ *       11-12 cover named slideshow candidates, bounded skips and glass
+ *       identity across all passes. DISPLAY_SLOT skips a named head with a
+ *       confirmed payload failure. Only explicit host DISPLAY can recheck it.
+ *     - BEHAVIOUR: INFO mounted = 1 includes legacy-map read-only mounts.
+ *       Hosts that attempt PRELOAD to arm a slot or ERASE receive refusals.
+ *     - Doc: UNCLAIM keeps stored images. Reloading the config after the
+ *       secret scrub resets slideshow state.
  *     - BEHAVIOUR: select the lowest qualifying instance for NOR and SD.
  *       Conflicting ties disable NOR deep power-down or SD storage.
  *       This supersedes the first qualifying SD record rule in 2.16.
@@ -94,8 +109,6 @@
  *       attempts it again.
  *     - Doc: 0xB2 rule 8. Only the first 16 TEMP entries with at least one
  *       step are watched; later ones count INACTIVE.
- *     - Add each payload-layout change here as it lands. On the next
- *       version bump, move these under "MAJOR.MINOR (YYYY-MM-DD)".
  *
  *   2.18 (2026-12-10)  -- slideshow in the action table (0xB2)
  *     - MINOR, additive: ActionTrigger 8 TIMER (awake period in minutes) and
@@ -595,8 +608,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       18u
-#define OD_STRUCTS_VERSION_STR         "2.18"
+#define OD_STRUCTS_VERSION_MINOR       19u
+#define OD_STRUCTS_VERSION_STR         "2.19"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -1945,12 +1958,22 @@ OD_STATIC_ASSERT(sizeof(struct DisplayPanelHead) == 13, "DisplayPanelHead wire s
  *     duplicates the first wins, as for unwrapped drive packets.
  *  7. On a display driven by a built-in controller (display_controller,
  *     0xB3) 0xB4 and 0xB5 are ignored.
- *  8. Nothing about the binding is reported to a host. CMD_CONFIG_READ
- *     returns the stored bytes.
- *  9. Only a load of the drive data to drive the panel binds a set and may
- *     probe; a reader that only asks whether drive data exists, or reads a
- *     field that rule 2 and the WRITERS rule make equal in both sets, reads
- *     the default set and never probes.
+ *  8. CMD_CONFIG_READ returns the stored bytes. Named slot detail can report
+ *     controller identification pending or failed, or a mode fingerprint
+ *     bound to the selected drive set. Named PRELOAD can report an
+ *     identification refusal. There is no host selection of the controller
+ *     or standalone probe command. Hosts read host-facing mode metadata
+ *     from unwrapped records.
+ *  9. A load to drive the panel may bind and probe as specified above. A
+ *     target with qualified named playback may also identify the controller
+ *     in bounded deferred display service or in preparation for an eligible
+ *     action pick. See opendisplay_protocol.h SECTION 12.5.
+ *     Command handlers and metadata lookups perform no probe or panel
+ *     power-up. An otherwise admissible named PRELOAD or explicit
+ *     CMD_FLASH_DISPLAY refused solely for pending identification may
+ *     request deferred service. START, INFO, LIST and detail cannot request
+ *     it. Readers of fields made equal by rule 2 and the WRITERS rule can
+ *     use the default set without identification.
  *
  * HOSTS read the default set only: modes, palettes and limits come from the
  * unwrapped 0xAE-0xB1. A host keeps 0xB4 / 0xB5 verbatim and in order and
@@ -2085,56 +2108,76 @@ OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size")
  *     to a configured button, and a power-on or reset raises BOOT. On
  *     EFR32BG22 an EM4 wake is a reset and raises BOOT outside claim mode.
  *     A build that cannot raise WAKE counts it INACTIVE.
- * 11. DISPLAY_NEXT / DISPLAY_SHUFFLE / DISPLAY_PREV use the slots of the
- *     device's one image store; a build without one counts them INACTIVE.
- *     A slot is PLAYABLE when CMD_FLASH_LIST (0x0048) would report it
- *     VALID; while the store is not mounted (an SD-card store with no card
- *     inserted) no slot is. A slot is QUEUED when the device accepts it
- *     for display -- from NEXT, SHUFFLE, PREV, DISPLAY_SLOT or
- *     CMD_FLASH_DISPLAY -- whether or not the refresh then completes.
- *     A host transfer does not hold an event (rule 5). Each slideshow
- *     step draws nothing during a transfer, a store transaction or display
- *     work. Check transfer and transaction state before consulting or
- *     pruning the playable mask. A skipped TIMER step restarts its period.
- *     NEXT queues the first playable slot after the cursor, wrapping.
- *     SHUFFLE queues a random playable slot it has not queued this round.
- *     A round ends when SHUFFLE has queued every playable slot other than
- *     the one known to be on the panel. Slots drawn by other routes stay
- *     unpicked until SHUFFLE queues them. The known panel slot is excluded
- *     while another slot is playable. A SHUFFLE pick changes the round
- *     and cursor only on queue acceptance. NEXT and SHUFFLE draw nothing
- *     if no slot is playable or the only playable slot is known to be
- *     on the panel. If the sole playable slot's panel identity is
- *     invalidated (rule 12), either effect queues it for redraw.
- *     DISPLAY_PREV steps back. The device remembers the slots most recently
- *     queued, newest last. How many it keeps besides the current one is
- *     the firmware's choice (at least 1; 7 in the reference firmware; not
- *     on the wire). PREV queues the slot queued before the current one and
- *     forgets the current one; a remembered slot that is no longer
- *     playable is skipped. It draws nothing when no earlier slot is
- *     remembered. PREV follows what was queued, not slot order, so it works
- *     the same after NEXT and SHUFFLE. The slot it queues becomes the
- *     cursor, so NEXT continues from there. A later NEXT or SHUFFLE picks
- *     afresh and is remembered in turn. PREV leaves the round unchanged.
- * 12. SLIDESHOW STATE is the CURSOR (the slot most recently queued), whether
- *     the panel still shows it, the slots SHUFFLE has queued this round,
- *     and the slots DISPLAY_PREV remembers. Starting any refresh clears
- *     panel identity. Only successful completion of all passes of the
- *     cursor slot can set it to (slot, digest). Retain it only while the
- *     slot is playable and its current known payload CRC-32 matches,
- *     including on remount. The digest comes from the ODF header or raw
- *     slot. Zero is a valid CRC, so track validity with a separate flag.
- *     Clear identity when the cursor changes, its slot is erased or
- *     overwritten, or the slot is unreadable, absent, invalid or has an
- *     unknown digest. Remount never restores cleared identity. These
- *     store changes preserve the cursor, round and PREV memory.
- *     Across deep sleep the build keeps each part it can retain. A lost
- *     part starts afresh: NEXT at the first playable slot if the cursor
- *     is lost, unknown panel identity, a new round or nothing remembered.
- *     A config commit and a CMD_FLASH_ERASE of all slots reset the state,
- *     even when the erase fails partway through. Unclaim and factory reset
- *     erase the store and reset the state. A slot that is not playable is
- *     skipped. Nothing on the wire reports slideshow state.
+ * 11. NEXT, SHUFFLE and PREV use the device's one image store and are
+ *     INACTIVE on a build without one. A step has no candidates while the
+ *     store is unmounted. Check transfer, store transaction, raw panel
+ *     ownership and display-busy gates before store access. An ordinary
+ *     slot is PLAYABLE when CMD_FLASH_LIST (0x0048) would report it VALID.
+ *     A candidate is an ordinary playable slot or a structurally complete
+ *     named head with a compatible or possible qualified drive set. Named
+ *     selection also requires current binding, policy and per-image
+ *     resources. A confirmed payload failure excludes a matching head.
+ *     A step scans metadata without probing and may prepare only its
+ *     tentative pick under opendisplay_protocol.h SECTION 12.5.
+ *
+ *     A candidate-specific refusal skips only that candidate for this step.
+ *     Uncertain store, medium or bus ownership, scan failure or unavailable
+ *     common resources stops the step. A bounded skip leaves storage and
+ *     retained glass evidence unchanged for temporary ineligibility.
+ *     Candidates can return on a later trigger. DISPLAY_SLOT considers only
+ *     its stated index, including the current cursor, and can prepare that
+ *     pick without posting host work.
+ *
+ *     NEXT walks one circle after the cursor, including the cursor last and
+ *     excluding the slot known to be on the panel. SHUFFLE tentatively
+ *     selects from a copy of the original round with the known panel
+ *     excluded. On a skip, remove the candidate from this step's set,
+ *     discard the tentative round including rollover, and draw again from
+ *     the reduced set and original round. End a round against that reduced
+ *     set. NEXT and SHUFFLE examine at most slot_count candidates. Neither
+ *     queues if the sole remaining choice is known to be on glass. PREV
+ *     walks saved history newest first up to its saved depth (at least one
+ *     previous slot), skipping the current index and ineligible entries. On
+ *     acceptance truncate through the selected entry and leave the shuffle
+ *     round intact.
+ *
+ *     A slot is QUEUED when accepted through NEXT, SHUFFLE, PREV,
+ *     DISPLAY_SLOT or CMD_FLASH_DISPLAY. Queue acceptance commits one
+ *     cursor and history transition. Only accepted SHUFFLE commits its
+ *     tentative round. Without acceptance preserve cursor, history and
+ *     round. A later service failure leaves that transition committed.
+ *     Release backend access on every exit. TIMER resumes once through its
+ *     existing completion path for queued work (including dropped draws),
+ *     or restarts its period once for an unqueued step. Preserve the step
+ *     delay and TIMER period gates. No retry is scheduled by a failed
+ *     completion.
+ * 12. Slideshow state comprises the cursor, evidence of what is on glass,
+ *     the shuffle round and PREV history. Starting a refresh clears glass
+ *     evidence. Only successful completion of all passes for the current
+ *     cursor records it again. Track validity separately from the tuple of
+ *     slot, role, digest and mode fingerprint. Use D and K for named
+ *     images and the slot digest and zero fingerprint for ordinary frames.
+ *     A zero digest is valid. Clear glass evidence when the cursor changes,
+ *     its slot is erased or overwritten, its structural identity changes,
+ *     or the matching slot is unreadable, absent, invalid or has an unknown
+ *     digest. Raw panel access and a probe that can reset
+ *     the controller also invalidate display state as specified by their
+ *     respective rules. Temporary temperature, staging or
+ *     pending-identification unavailability alone preserves structural
+ *     identity. A remount can verify existing evidence and cannot restore
+ *     cleared evidence. Ordinary slot mutations preserve navigation except
+ *     as specified here.
+ *
+ *     Retain each supported part across deep sleep and validate its format
+ *     and current store/slot identity at first access. An unavailable part
+ *     starts afresh. NEXT begins at the first candidate if the cursor
+ *     is lost. A power-latch wake may restore navigation with unknown
+ *     glass, allowing a sole eligible image to redraw. Config commit,
+ *     ERASE_ALL (even partial failure) and factory reset reset slideshow
+ *     state. UNCLAIM preserves stored images, as specified by CMD_SEC_KEY.
+ *     A config reload after its secret scrub resets the same state.
+ *     Confirmed payload failure hints are separate from navigation and
+ *     glass evidence. No wire field reports slideshow state.
  * Implementation notes (Firmware_Unified efr32bg22-slc, the only executor):
  * temperature is the DIE sensor polled every 2 s with NO hysteresis, so a
  * reading dithering at a window edge fires repeatedly; and the inside/outside
@@ -2164,10 +2207,10 @@ enum ActionEffect {
     OD_ACTION_EFF_NONE         = 0, /**< @doc "nothing; the step is a pure delay. arg0/arg1 unused." */
     OD_ACTION_EFF_LED          = 1, /**< @doc "one short flash on LED instance 0. arg0 = colour/channel byte (LedFlashPattern.color1 encoding), arg1 = brightness 1..16 (0 -> 1, >16 -> 16)." */
     OD_ACTION_EFF_LED_STOP     = 2, /**< @doc "stop LED instance 0. args unused." */
-    OD_ACTION_EFF_DISPLAY_SLOT = 3, /**< @doc "queue image-store slot arg0 for display, as CMD_FLASH_DISPLAY (0x004B) does; silently skipped if that request would NACK. arg1 unused." */
+    OD_ACTION_EFF_DISPLAY_SLOT = 3, /**< @doc "queue only image-store slot arg0 for display using the eligibility and preparation rules in 0xB2 rule 11. Does not recheck a confirmed payload failure. arg1 unused." */
     OD_ACTION_EFF_BUZZER       = 4, /**< @doc "play melody id arg0. INACTIVE on a board without a buzzer." */
-    OD_ACTION_EFF_DISPLAY_NEXT = 5, /**< @doc "queue the next playable image-store slot after the cursor, wrapping. arg0 and arg1 are reserved: write 0; the device ignores them. INACTIVE on a build without an image store. See 0xB2 rules 11-12." @since 1.7 */
-    OD_ACTION_EFF_DISPLAY_SHUFFLE = 6, /**< @doc "queue a random playable image-store slot SHUFFLE has not yet queued this round, excluding the slot known to be on the panel while another is playable. Arguments and INACTIVE as DISPLAY_NEXT." @since 1.7 */
+    OD_ACTION_EFF_DISPLAY_NEXT = 5, /**< @doc "queue the next eligible image-store candidate after the cursor, wrapping. arg0 and arg1 are reserved: write 0; the device ignores them. INACTIVE on a build without an image store. See 0xB2 rules 11-12." @since 1.7 */
+    OD_ACTION_EFF_DISPLAY_SHUFFLE = 6, /**< @doc "queue a random eligible image-store candidate SHUFFLE has not yet queued this round, excluding the slot known to be on the panel. Arguments and INACTIVE as DISPLAY_NEXT. See 0xB2 rule 11." @since 1.7 */
     OD_ACTION_EFF_DISPLAY_PREV = 7 /**< @doc "step back: queue the slot queued before the current one, from the device's memory of recently queued slots. Draws nothing when no earlier slot is remembered. Arguments and INACTIVE as DISPLAY_NEXT. See 0xB2 rule 11." @since 1.7 */
 };
 
@@ -2334,14 +2377,18 @@ struct AuthProof {
 OD_STATIC_ASSERT(sizeof(struct AuthProof) == 32, "AuthProof wire size");
 
 /** @enum FlashSlotState  @width 1
- *  @doc "FlashSlotRecord.state. A BIT LATTICE, not labels: NOR programming
- *  only clears bits, so each state is reachable from the previous one without
- *  an erase (FREE 0xFF -> WRITING 0xFE -> VALID 0xFC -> BAD 0x00). Any other
- *  value is not displayable." */
+ *  @doc "The state reported by FlashSlotRecord. Ordinary ODSL media uses
+ *  the NOR progression FREE (0xFF), WRITING (0xFE), VALID (0xFC). BAD
+ *  (0x00) is a reported state. MEMBER (0xF8) is synthesized for a
+ *  reserved, validated raw continuation and is never programmed to
+ *  media. Every completed ODM1 member header stores 0xFC, including
+ *  continuations. Unknown state bytes from ordinary slots are returned
+ *  as stored. Hosts treat an unknown state as occupied and unavailable." */
 enum FlashSlotState {
-    OD_FLASH_SLOT_BAD     = 0x00, /**< @doc "unusable: reported for a raw slot whose header says VALID but whose length or header check fails, and by an SD card store for a file that does not fit the display. Firmware never writes this value to flash." */
-    OD_FLASH_SLOT_VALID   = 0xFC, /**< @doc "holds a complete frame; digest is its CRC-32." */
-    OD_FLASH_SLOT_WRITING = 0xFE, /**< @doc "a write started and never finished (torn or aborted); reusable as free." */
+    OD_FLASH_SLOT_BAD     = 0x00, /**< @doc "Unusable ordinary slot, named head or card file, including an incomplete reservation or confirmed payload failure. Explicit host DISPLAY can recheck a structurally intact and compatible named head blocked only by a confirmed payload failure, subject to the usual queue checks." */
+    OD_FLASH_SLOT_MEMBER  = 0xF8, /**< @doc "Validated continuation of a complete raw named group. The slot is reserved by its head and cannot be allocated, displayed or separately erased. LIST reports digest zero." @since 2.19 */
+    OD_FLASH_SLOT_VALID   = 0xFC, /**< @doc "Structurally complete ordinary frame or compatible named head. Digest is the CRC-32 of its complete uncompressed payload. See the named-store eligibility rules in opendisplay_protocol.h SECTION 12." */
+    OD_FLASH_SLOT_WRITING = 0xFE, /**< @doc "an unfinished write or proven orphan continuation, reusable as free." */
     OD_FLASH_SLOT_FREE    = 0xFF  /**< @doc "erased / never written." */
 };
 
@@ -2350,9 +2397,9 @@ enum FlashSlotState {
  *  [status][echo] framing. When mounted = 0 the other fields are not
  *  meaningful." */
 struct FlashInfoResponse {
-    uint8_t  mounted;     /**< @min 0 @max 1 @doc "1 = image store usable." */
+    uint8_t  mounted;     /**< @min 0 @max 1 @doc "1 = image store accessible, including a raw legacy-map read-only mount. INFO and LIST remain available when a particular image lacks staging memory." */
     uint8_t  slot_count;  /**< @max 240 @doc "number of slots: as many as fit, at most 240 on every store (slot indices 0x00-0xEF)." */
-    uint32_t slot_stride; /**< @endian le @doc "raw store: bytes per slot in whole 4 KiB sectors, including the raw slot header (32 bytes on BG22 and ESP32, 256 on nRF52840). SD card: frame size + 32 rounded up to 4096, a sizing unit; each file holds a 24-byte header and the frame. The device confirms frame fit by accepting the upload." */
+    uint32_t slot_stride; /**< @endian le @doc "raw store: bytes per slot in whole 4 KiB sectors, including the raw slot header (32 bytes on BG22 and ESP32, 256 on nRF52840). SD card: ordinary frame size + 32 rounded up to 4096, a sizing unit. An ordinary file holds a 24-byte header and the frame. The device confirms frame fit by accepting the upload." */
     uint32_t capacity;    /**< @endian le @doc "flash part size in bytes." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct FlashInfoResponse) == 10, "FlashInfoResponse wire size");
@@ -2363,7 +2410,7 @@ OD_STATIC_ASSERT(sizeof(struct FlashInfoResponse) == 10, "FlashInfoResponse wire
 struct FlashSlotRecord {
     uint8_t  index;  /**< @doc "slot index (0-based)." */
     uint8_t  state;  /**< @enum FlashSlotState @doc "slot state." */
-    uint32_t digest; /**< @endian le @doc "CRC-32/ISO-HDLC (zlib.crc32) of the stored uncompressed frame; meaningful only when state = VALID (FREE reports 0, WRITING 0xFFFFFFFF)." */
+    uint32_t digest; /**< @endian le @doc "CRC-32/ISO-HDLC (zlib.crc32) of the complete stored uncompressed payload for VALID. FREE and MEMBER report zero. WRITING reports 0xFFFFFFFF. The digest of any other state is unavailable to hosts." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct FlashSlotRecord) == 6, "FlashSlotRecord wire size");
 

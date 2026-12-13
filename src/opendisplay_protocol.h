@@ -9,11 +9,12 @@
  *   image PIPE. A new engineer or an AI agent should be able to implement a
  *   fully-correct client from THIS FILE ALONE, without reading firmware.
  *
- *   OD_PROTOCOL_VERSION 2.11  (MAJOR.MINOR; see VERSIONING POLICY below)
- *   LAST CHANGED        2026-12-12
+ *   OD_PROTOCOL_VERSION 2.13  (MAJOR.MINOR; see VERSIONING POLICY below)
+ *   LAST CHANGED        2026-12-13
  *
  *   SECTION 11 defines OPENDISPLAY, the standard: the smallest feature set
- *   every display and every client supports. Everything else is an extension.
+ *   every display and every client supports. SECTION 12 defines named
+ *   image storage, an extension discovered under 11.8.
  *
  * --------------------------------------------------------------------------
  * VERSIONING POLICY
@@ -55,7 +56,54 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.11)
+ *   Unreleased (since 2.13)
+ *     - Add each further wire-spec change here as it lands. On the next version
+ *       bump, move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
+ *
+ *   2.13 (2026-12-13)  -- named multipass image storage
+ *     - ADDITIVE: 0x004E FLASH_SLOT_DETAIL and backend diagnostics, 0x004F
+ *       FLASH_REINITIALIZE for owner-confirmed raw logical deletion, named
+ *       PRELOAD, guarded 0x0085 STORE_ONLY and LIST's MEMBER state 0xF8.
+ *     - BEHAVIOUR: checked raw identity and format recovery preserve
+ *       possible map-only changes offline, and can allow read-only ordinary
+ *       LIST and playback on a legacy map. Uncertain media reads, recovery
+ *       records or selected-part identity can leave a store offline.
+ *       Restore a valid matching config to recover access. Same-config
+ *       clean v2 upgrades keep ordinary images without erasing. Authorized
+ *       v1 migration destroys old images. Raw factory reset scrubs and
+ *       verifies the superblock and entire slot area; unclaim keeps images.
+ *     - BEHAVIOUR: refuse config writes that newly evict required indexed
+ *       records, including writes from older clients. Allow checked
+ *       same-overflow edits and restored coverage. Failed commits leave
+ *       config and arms intact. Successful commits invalidate arms with
+ *       their kind preserved and can change retained image availability.
+ *     - BEHAVIOUR: ordinary PRELOAD and full START protect named space.
+ *       A member refuses direct display and erase. Older firmware can
+ *       reclaim raw ODM1 or replace ODF2/ODP2 files. Back up named images
+ *       before downgrade. Ordinary ODSL and ODF1 formats are unchanged.
+ *     - BEHAVIOUR: a named arm refuses full Direct or full PIPE START with
+ *       0x0A, preserving the active transfer. It refuses unmarked drive
+ *       START with 0x0B (OD_ERR_DRIVE_STORE_REFUSED), which also reports
+ *       marked START arm or backend refusal.
+ *     - BEHAVIOUR: marked END retains store and config ownership through
+ *       verified completion. After acceptance it finishes locally across
+ *       disconnect and serializes other STARTs behind it. The 0x73/0x74
+ *       replies report verified commit success
+ *       or failure to complete verification.
+ *     - BEHAVIOUR: PRELOAD classifies exact sizes. Only 00 4A FF disarms;
+ *       disarm with trailing bytes now refuses and leaves the arm intact.
+ *       Older firmware can accept a named request as an ordinary arm.
+ *
+ *   2.12 (2026-12-13)  -- ordinary image store and live drive errors
+ *     - ADDITIVE: 0x0085 START reports OD_ERR_DRIVE_RUNTIME (0x0C) for
+ *       execution faults before ACK. Live drive DATA and END have terminal
+ *       NACKs; after END ACK, [FF][72] reports an execution fault and
+ *       only an actual final refresh timeout reports [00][74].
+ *     - BEHAVIOUR: live drive 0x07 preflights unsupported escapes, pins
+ *       and windows. A live 0x08 START refusal, including contention at
+ *       admission, clears the displayed etag. Prefix-only INLINE_LUT
+ *       rejection uses 0x04, while failure executing the requested drive
+ *       after prefix admission follows the live runtime rules.
  *     - Doc: 0x0047 slot_count. A firmware build may set a slot limit
  *       below OD_FLASH_SLOT_COUNT_MAX; a build that has one must cap
  *       slot_count at it. No wire change: hosts already take the slot
@@ -65,16 +113,15 @@
  *       scrubs the secrets and the key and leaves the image store as it
  *       is. Corrects the 2.10 text, which named unclaim beside factory
  *       reset; no firmware erased images on unclaim. A raw-store factory
- *       reset erases every slot and may keep the superblock. No wire
- *       change.
+ *       reset erases every slot; see 2.13 for the full scrub. No wire change.
  *     - BEHAVIOUR: select the lowest qualifying instance for SD and NOR.
  *       Conflicting ties disable SD storage or NOR deep power-down.
  *     - BEHAVIOUR: READ_IDENT byte 2 (proto_minor) now reports the
  *       implemented revision, superseding the 2.8 changelog's use of
  *       OD_PROTOCOL_VERSION_MINOR.
- *     - BEHAVIOUR: A raw store written by firmware before 2.10 is
- *       reformatted at its first mount; its slots are dropped. Every raw
- *       backend drops slots whose replay identity no longer matches.
+ *     - BEHAVIOUR: raw backends record replay identity, including layout
+ *       and map. Pre-2.10 raw slots do not survive migration. See 2.13
+ *       for checked mount, migration and identity changes.
  *     - BEHAVIOUR: config commits are refused with BUSY during transfers,
  *       store transactions, queued displays or refreshes. A commit
  *       invalidates pending PRELOAD arms, superseding 2.10's rule that
@@ -122,8 +169,6 @@
  *     - BEHAVIOUR: 0x0084 OPEN may send a panel binding probe on a build
  *       with panel candidates, even with flags bit 0 clear.
  *     - Doc: the 0x0084 OPEN flags byte is optional; absent = 0.
- *     - Add each further wire-spec change here as it lands. On the next version
- *       bump, move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
  *
  *   2.11 (2026-12-10)  -- action runner holds an event; slideshow
  *     - Behaviour revision: CMD_ACTION_FIRE (0x004D) holds an event during
@@ -492,7 +537,8 @@
  *     - Concrete overlap: a NACK byte 0x03 means OD_ERR_PARTIAL_RECT_OOB under a
  *       0x76 NACK ([0xFF][0x76][0x03][0x00]) but OD_ERR_PIPE_START_SIZE_MISMATCH
  *       under a 0x80 NACK ([0xFF][0x80][0x03][0x00]). Decode data[0] only after
- *       you know byte 1. See SECTION 4 for the full per-opcode error namespaces.
+ *       you know byte 1. See SECTION 4 for the error namespaces. Named
+ *       PRELOAD has its own reply shape and carries its reason after H/M.
  *     - Some frames are unsolicited device->host notifications (refresh
  *       success/timeout); they use the same [status][echo] shape.
  *
@@ -568,8 +614,8 @@
  * when to bump which number. This marker describes the spec and is NOT sent on
  * the wire (the negotiated 0x0080 PIPE_VERSION is a separate field). */
 #define OD_PROTOCOL_VERSION_MAJOR      2u
-#define OD_PROTOCOL_VERSION_MINOR      11u
-#define OD_PROTOCOL_VERSION_STR        "2.11"
+#define OD_PROTOCOL_VERSION_MINOR      13u
+#define OD_PROTOCOL_VERSION_STR        "2.13"
 
 /* ==========================================================================
  * SECTION 1 -- COMMAND OPCODES (16-bit, big-endian on the wire)
@@ -631,6 +677,8 @@
  *            [0xFF][0x41] on error, with the suffix below where applicable.
  * @errors:   NACK on malformed TLV, size overflow or bad chunk sequencing.
  *            Typed NACK: [0xFF][0x41][err][0x00] (SECTION 4g).
+ *            0x00 OD_ERR_CONFIG_WRITE_FAILED for checked config admission
+ *            refusal on an implementing image store (SECTION 12).
  *            At commit, 0x01 OD_ERR_CONFIG_WRITE_BUSY during any transfer,
  *            store transaction, queued display or refresh (SECTION 4g).
  *            0x02 OD_ERR_CONFIG_READ_ONLY when the config cannot be written
@@ -658,6 +706,8 @@
  *            during any transfer, store transaction, queued display or
  *            refresh (SECTION 4g).
  *            [0xFF][0x42][0x02][0x00] OD_ERR_CONFIG_READ_ONLY (SECTION 4g).
+ *            [0xFF][0x42][0x00][0x00] OD_ERR_CONFIG_WRITE_FAILED on a
+ *            checked config admission refusal at commit (SECTION 12).
  * @state:    follows a chunked 0x0041 START; count <= MAX_CONFIG_CHUNKS.
  *            See SECTION 4g for commit and PRELOAD arm rules.
  * @limits:   <= CONFIG_CHUNK_SIZE (200) data bytes.
@@ -719,7 +769,10 @@
  *                          OD_PROTOCOL_VERSION_MINOR is an upper bound.
  *                          >= OD_STANDARD_PROTO_MINOR (9) also states that the
  *                          display conforms to the standard (SECTION 11);
- *            Firmware with proto_minor >= 11 meets the Unreleased rules.
+ *            A report of 11 includes the applicable 2.11 requirements;
+ *            12 also includes 2.12 (including live runtime error 0x0C);
+ *            13 also includes applicable 2.13 requirements. Discover
+ *            named storage separately per 11.8.
  *            fw_target   = OD_IDENT_TARGET_* (which firmware family answers);
  *                          0x80 THIRD_PARTY = not OpenDisplay firmware, which
  *                          sends board_len 0 (SECTION 11.7);
@@ -798,51 +851,57 @@
 #define OD_IDENT_ESC_FILL              0x02u   /* drive-sequence escape 0x0D FILL */
 
 /* --------------------------------------------------------------------------
- * IMAGE STORE + ACTION FAMILY  (0x0047 .. 0x004D)            @since 2.4
+ * IMAGE STORE + ACTION FAMILY  (0x0047 .. 0x004F)            @since 2.4
  *
- * Seven opcodes over two device-local subsystems:
+ * Two device-local subsystems:
  *   - an IMAGE STORE: numbered slots of panel-ready frames, so an image can
  *     be uploaded once and shown later -- by command (0x004B) or by an
  *     action -- with no host connected. Raw slots in flash (external SPI
  *     NOR, or a partition of the chip's own flash) or (2.10) files on an SD
  *     card; as many slots as fit, up to 240 or the build's lower limit
  *     (2.10; raw slots stopped at 32 before). A device has ONE store;
- *     0x0047 says which kind;
+ *     0x0047 says which kind. Named storage (2.13) adds one independently
+ *     replayable 2-8 pass full-screen image per upload. Raw groups use
+ *     consecutive strides and SD groups use one file. The head is the
+ *     display and slideshow address. See SECTIONS 11.8 and 12;
  *   - an ACTION TABLE: config packet 0xB2 (ActionEntryHead/ActionStep in
  *     opendisplay_structs.h), trigger -> effect sequences the device runs
  *     locally. 0x004C/0x004D observe and exercise it.
- * Rules shared by all seven:
- *   - FRAMING is the ordinary [status][echo][data...], status RESP_ACK (0x00)
- *     or RESP_NACK (0xFF). There is NO error-code namespace: every NACK is the
- *     bare frame listed in its block, and the device reports no reason.
+ * Rules shared by this family:
+ *   - FRAMING is [status][echo][data...]. Ordinary application NACKs are
+ *     [FF][cmd_lo]. Security and dispatcher gate refusals are normally
+ *     three bytes in this family (legacy auth-required can be two).
+ *     Apply the applicable gate framing before decoding application replies.
+ *     Named PRELOAD refusals are exactly five bytes.
  *   - GATING is the ordinary session gate: with encryption enabled an
  *     unauthenticated caller gets RESP_AUTH_REQUIRED. None is plaintext-exempt.
- *   - A target without the store does not route 0x0047-0x004B. The
- *     unknown-opcode reply is [0xFF][cmd_lo] from Firmware_Unified 3.3.2,
- *     silence before. Detect the store with CMD_FLASH_INFO (0x0047).
+ *   - A target without the store does not route 0x0047-0x004B or
+ *     0x004E-0x004F. From Firmware_Unified 3.3.2 unknown commands reply
+ *     [FF][cmd_lo]; earlier versions stay silent. Detect the store with
+ *     CMD_FLASH_INFO (0x0047).
  *     A build without an action runner may also NACK 0x004C and 0x004D.
  *     Handle session / gate refusals first: store presence is unknown;
  *     authenticate and probe again when admitted. [0x00][0x47] with at
  *     least 10 data bytes means present. Only an admitted bare
  *     [0xFF][0x47] or a timeout means absent.
- *   - ERASE, DISPLAY and PRELOAD slot indices are 0-based and < slot_count
- *     from 0x0047, within 0x00-0xEF. 0xF0-0xFF are reserved so slot ACKs
- *     stay clear of plaintext session statuses 0xFE and 0xFF. The LIST
- *     cursor, ERASE_ALL (0xFF) and PRELOAD disarm (0xFF) are exempt.
- *     ERASE and DISPLAY ACKs and PRELOAD arm ACKs echo the index:
- *     [0x00][cmd_lo][index]. The PRELOAD disarm ACK is [0x00][0x4A].
- *     Application NACKs are [0xFF][cmd_lo]; gate refusals have 3 bytes.
+ *   - ERASE, DISPLAY, PRELOAD and indexed DETAIL slot indices are 0-based
+ *     and < slot_count from 0x0047, within 0x00-0xEF. 0xF0-0xFF are reserved
+ *     to avoid plaintext session statuses 0xFE and 0xFF. The LIST cursor
+ *     and the 0xFF sentinels for ERASE_ALL, PRELOAD disarm and DETAIL
+ *     diagnostics are exempt. ERASE, DISPLAY and ordinary PRELOAD ACKs
+ *     are [0x00][cmd_lo][index]. PRELOAD disarm ACK is [0x00][0x4A].
  *     A host also treats legacy ERASE and DISPLAY [0xFF][cmd_lo][index]
  *     refusals as failures. Index 0 is indistinguishable from SEC2 code 0x00.
  *   - DIGEST = CRC-32/ISO-HDLC (zlib.crc32: reflected poly 0xEDB88320, init
- *     and xorout 0xFFFFFFFF) over the slot's stored payload: the UNCOMPRESSED
- *     panel-ready frame (the device stores after inflating), so a host can
- *     predict it before uploading.
+ *     and xorout 0xFFFFFFFF) over the slot's complete UNCOMPRESSED payload
+ *     (ordinary frame or all named passes).
  * Targets with a store: efr32bg22-slc and nordic-zephyr nRF52840 (raw
  * slots in SPI NOR), esp32-idf (raw slots in its own flash, or an SD card).
  *
  * CARD STORE (OD_FLASH_BACKEND_SD_CARD)                           @since 2.10
- * Same commands and bytes as a raw-slot store; a slot is a file on the card.
+ * A slot is a file on the card. INFO, LIST and ordinary command shapes
+ * match raw storage. See SECTION 12, CARD STORE, for named file formats,
+ * continuity, deletion, guarded uploads and playback.
  *   - WHICH STORE: the card when the config has an active SD FlashConfig
  *     record (opendisplay_structs.h), else the build's raw-slot store. Never
  *     both, and no command names a store. A configured card that is missing
@@ -870,36 +929,10 @@
  *     (level -> code), two bits per code: the code for value 0 in bits 1:0,
  *     value 1 in bits 3:2, value 2 in bits 5:4, value 3 in bits 7:6
  *     (identity = 0xE4). Every other scheme writes 0x00.
- *   - A file FITS when the magic matches, bytes 4..18 equal the ones the
- *     device would write and the file length is 24 + the frame size the
- *     device's own full-frame START expects. No file = FREE; a file that
- *     fits = VALID (digest = the crc field); any other file = BAD. The
- *     payload is checked against crc when it is displayed, not when it is
- *     listed (a raw-slot store does not check it at display). A BAD file is
- *     never displayed.
- *   - STORED UPLOAD: at the START that took the arm the device deletes the
- *     slot's file, creates the new one and reserves its full length, all
- *     before it answers the START; if any step fails the START is refused
- *     (CMD_FLASH_PRELOAD). The frame is written as it arrives and the
- *     header last; 0x73 follows only once the file is closed. A transfer
- *     that fails or is aborted deletes the file. If deletion succeeds,
- *     the slot reads FREE; otherwise whatever remains reads by the FITS
- *     rule. After power loss or a card pulled mid-upload, a partial file
- *     reads BAD by FITS and an absent file reads FREE.
- *   - The device deletes a slot's file only on CMD_FLASH_ERASE, at the START
- *     of an upload armed for that slot and when it fails or is aborted
- *     (STORED UPLOAD). Config commits obey SECTION 4g. Other files stay.
- *     Files that no longer fit read BAD. Factory reset deletes
- *     every /OD/NNN.ODF, as FLASH_ERASE_ALL does, and then /OD if empty.
- *     Unclaim deletes nothing. A card that is not inserted at a factory
- *     reset keeps its images. The device never formats a card and never
- *     touches other files.
- *   - A card is removable and NOT encrypted: whoever holds it can read or
- *     replace the images. The device opens it afresh for each command, so
- *     every reply describes the card in the socket at that moment; only
- *     while an upload is being stored does it stay open, from that START to
- *     the end of the transfer. It may be written on a PC, with the names
- *     and layout above.
+ *   - Ordinary FITS requires ODF1 magic, bytes 4..18 equal to the current
+ *     base identity and exact length 24 plus the ordinary frame size.
+ *     It reports VALID with the stored digest; verify its CRC at display.
+ *     Absence reports FREE. Other files are classified by SECTION 12.
  * -------------------------------------------------------------------------- */
 
 /* --------------------------------------------------------------------------
@@ -909,8 +942,8 @@
  *            (Fixed data layout: FlashInfoResponse, opendisplay_structs.h)
  *            Accept 12 bytes or more. Byte 12, if present, is the backend
  *            kind (@since 2.10); ignore further bytes.
- *              mounted     = 1 when the store is usable, 0 otherwise (no
- *                            flash fitted / probe failed / payload does not fit).
+ *              mounted     = 1 when the store is accessible (including a
+ *                            legacy-map read-only mount), 0 otherwise.
  *              slot_count  = number of slots: as many as fit, at most
  *                            OD_FLASH_SLOT_COUNT_MAX (240) (2.10; before it
  *                            at most OD_FLASH_MAX_SLOTS, 32). A firmware
@@ -938,8 +971,8 @@
  *                            a socket with no usable card reports
  *                            mounted = 0, still with the backend byte.
  *                            slot_stride = frame size + 32, rounded up to
- *                            4096: a sizing unit, the file is 24 + frame
- *                            size. capacity = volume size in bytes,
+ *                            4096 using ordinary frame size (an ODF1 file
+ *                            is 24 + frame size). capacity = volume size in bytes,
  *                            0xFFFFFFFF if larger. slot_count
  *                            = volume size / slot_stride, at most 240: the
  *                            ADDRESSABLE range. FAT allocation and other
@@ -947,21 +980,19 @@
  *                            then finds no room is refused
  *                            (OD_ERR_STORE_FAILED).
  *            When mounted = 0, slot_count, slot_stride and capacity are 0
- *            (2.10). LIST, ERASE, DISPLAY and PRELOAD arm requests fail;
- *            PRELOAD disarm is accepted.
+ *            (2.10). LIST, ERASE, DISPLAY, indexed DETAIL and PRELOAD arm
+ *            requests fail; PRELOAD disarm is accepted. INFO and DETAIL
+ *            diagnostics describe the same evaluated generation. A
+ *            per-image staging shortfall leaves mounted geometry intact.
  * @errors:   none -- always ACKs, including with no flash fitted.
- * @state:    the raw store is sized for the current display geometry. A
- *            change in width, height or colour scheme reformats it at the
- *            next mount, dropping every slot. Firmware records a format
- *            discriminator in the superblock and reformats pre-2.10 raw
- *            stores at first mount. Reformatting is restart-safe: invalidate
- *            the superblock, clear slot headers, then write the new
- *            superblock last. Every raw backend drops slots whose replay
- *            identity no longer matches bytes 4..18 of the ODF format for
- *            the current display (including frame layout and code map).
- *            A config commit remounts the raw store (SECTION 4g).
- *            Committed card files stay. INFO, LIST, ERASE and DISPLAY use
- *            their normal mounted and busy rules without changing arms.
+ * @state:    The raw store uses ordinary frame geometry and base identity.
+ *            A config commit re-evaluates access under SECTIONS 4g and 12.
+ *            A matching v2 layout mounts without erases. Validated v1
+ *            migration or a proven geometry change can discard every slot.
+ *            An identity or map mismatch can require read-only or offline
+ *            access. Card files remain and are checked against current
+ *            identity. INFO, LIST, ERASE and DISPLAY leave pending arms
+ *            alone under their normal mounted and busy rules.
  * @targets:  Unified (esp32-idf, nordic-zephyr nRF52840, efr32bg22-slc)
  * @since:    2.4
  * -------------------------------------------------------------------------- */
@@ -988,14 +1019,20 @@
  *            from 0x0047 and advance start by 32 until the next start is
  *            >= slot_count. A page with fewer than min(32, slot_count -
  *            start) records when start < slot_count is a read failure.
- *              state  = FlashSlotState (opendisplay_structs.h): 0xFF FREE,
- *                       0xFE WRITING (torn/aborted write, reusable as free),
- *                       0xFC VALID, 0x00 BAD. Only VALID can be displayed.
- *                       A card store reports only FREE, VALID and BAD; BAD =
- *                       the slot holds a file that does not fit this display.
- *              digest = see DIGEST in the family banner; meaningful ONLY for
- *                       VALID. A FREE slot reports 0x00000000, a WRITING slot
- *                       0xFFFFFFFF.
+ *            Reject short pages, nonconsecutive indexes and inconsistent
+ *            groups across pages. Take capacity for indexing from INFO.
+ *            state = FlashSlotState (opendisplay_structs.h): 0xFF FREE,
+ *            0xFE WRITING (reusable), 0xFC VALID, 0x00 BAD or 0xF8 MEMBER.
+ *            A complete compatible head is VALID with D even during
+ *            temporary ineligibility. An incompatible or confirmed-bad
+ *            head is BAD. Its validated reserved continuations remain
+ *            MEMBER. Ordinary-only and legacy-map raw mounts project
+ *            protected named space as BAD. An SD ODP2 reservation is BAD.
+ *            Preserve unknown ordinary state bytes; hosts treat them as
+ *            occupied and unavailable. A remembered payload failure alone
+ *            permits explicit host DISPLAY recheck under SECTION 12.
+ *            digest = meaningful for VALID; FREE, MEMBER and named BAD
+ *            report zero, WRITING reports 0xFFFFFFFF.
  * @errors:   [0xFF][0x48] when the store is not mounted (card store: no
  *            usable card), or while an upload is being stored (2.10: on
  *            every target; before it efr32bg22-slc listed).
@@ -1009,19 +1046,23 @@
  * @request:  [0x00][0x49][index:1]   index = FLASH_ERASE_ALL (0xFF) erases
  *            every slot.
  * @response: [0x00][0x49][index:1]
- *            Card store: deletes the slot's file whatever it holds (a FREE
- *            slot ACKs); FLASH_ERASE_ALL deletes every /OD/NNN.ODF.
+ *            Writable card: delete the slot file (a FREE slot ACKs) or
+ *            all managed files for ERASE_ALL, with verified continuity.
+ *            Raw: refuse a validated member by index. Erasing a head
+ *            releases matching continuations as reusable WRITING. An
+ *            unowned invalid-count ODM1 needs explicit erase. See SECTION 12.
  * @errors:   [0xFF][0x49] on every refusal: empty payload, store not
  *            mounted, invalid slot index, stored upload in progress, or
- *            erase or file deletion failure.
+ *            read-only mount, reserved member or erase/deletion failure.
  *            For legacy refusals, see the image-store family banner.
  * @timing:   BLOCKING. Raw single-slot ERASE erases the full stride.
  *            From INFO, wait max(10 s, slot_stride/4096 x 0.4 s + 20 s).
- *            Raw FLASH_ERASE_ALL erases one 4 KiB header sector per slot.
+ *            Raw FLASH_ERASE_ALL erases and verifies each 4 KiB header
+ *            sector in ascending order, stopping at the first failure.
  *            From INFO, wait slot_count x 0.4 s + 20 s (96 s of erase
  *            time at 240 slots, plus 20 s overhead).
- *            Factory reset erases every slot of the raw store, headers
- *            and payloads, even when unmounted; the superblock may stay.
+ *            Factory reset scrubs and verifies the raw superblock and full
+ *            slot area, even when unmounted, under SECTION 12.
  *            Unclaim leaves the store untouched. Size the card ACK
  *            timeout for file deletion latency. On partial failure,
  *            earlier slots stay erased.
@@ -1043,7 +1084,8 @@
 
 /* Slot ceiling of every store (@since 2.10): indices 0x00-0xEF. 0xF0-0xFF are
  * never slots, keeping slot ACKs clear of plaintext session statuses 0xFE
- * and 0xFF. ERASE_ALL and PRELOAD disarm use 0xFF. A store has as many
+ * and 0xFF. ERASE_ALL, PRELOAD disarm and DETAIL diagnostics use 0xFF.
+ * A store has as many
  * slots as fit, up to this or the build's own lower limit (see 0x0047
  * slot_count). */
 #define OD_FLASH_SLOT_COUNT_MAX        240u
@@ -1057,20 +1099,67 @@
 #define OD_ODF_MAGIC                   0x3146444Fu
 #define OD_ODF_HEADER_SIZE             24u
 
+/* Named SD files (SECTION 12, CARD STORE). Both headers are 40 bytes. */
+#define OD_ODF2_MAGIC                  0x3246444Fu
+#define OD_ODP2_MAGIC                  0x3250444Fu
+#define OD_ODF2_HEADER_SIZE            40u
+
 /* --------------------------------------------------------------------------
  * @opcode: 0x004A   @name: CMD_FLASH_PRELOAD   @dir: host->device
- * @request:  [0x00][0x4A][slot:1]   0xFF disarms (@since 2.10).
- * @response: [0x00][0x4A][slot:1]   slot armed.
- *            [0x00][0x4A]           disarm ACK.
- * @errors:   [0xFF][0x4A] for an empty payload, or an arm request with an
- *            invalid slot index or no mounted store.
- * @state:    ARMS a one-shot divert on the requesting connection instance
- *            (a reconnect is a new connection even on a reused handle).
- *            Its next full-frame START with a valid arm writes to the slot
- *            instead of the panel. DATA and END carry the frame;
- *            compression is allowed and the inflated frame is stored.
- *            Slot 0xFF disarms this instance, even with no pending arm or
- *            no mounted store. It also probes for disarm support.
+ * @request:  Ordinary arm [00][4A][H]; disarm [00][4A][FF].
+ *            Named arm [00][4A][H][M]; restart [00][4A][H][M][01] (2.13).
+ * @response: Exact ACKs for those forms, respectively:
+ *            [00][4A][H], [00][4A], [00][4A][H][M][P],
+ *            [00][4A][H][M][P][01].
+ * @errors:   [FF][4A] for ordinary refusal, malformed length or shape,
+ *            or unsupported named form on builds without named handling.
+ *            Named application refusal on an implementing handler is
+ *            exactly [FF][4A][H][M][reason] for either well-formed form,
+ *            including an out-of-range H. Existing gates precede all checks.
+ *            Use exact length to distinguish the five-byte named refusal
+ *            from gate replies even if H equals a gate status byte.
+ *            M must be nonzero. Only the exact three-byte FF form disarms.
+ *            An FF index with suffix, M=0 or unknown suffix is malformed.
+ *            Report the first failing named check, in this order:
+ *              05 busy, raw SPI owner or no transaction lock; check
+ *                 before looking up mutable state;
+ *              07 no usable writable backend, recovery or read-only,
+ *                 config or media read error (also any later I/O error);
+ *              03 absent, unsupported or unqualified M, invalid recipe
+ *                 or P, no possible compatible set;
+ *              04 restart on raw, H or run out of range, overlap, SD
+ *                 path occupied or restart reservation absent/mismatched;
+ *              06 space, staging, transfer timing or other resource
+ *                 shortfall (see the marked START budgets in 0x0085);
+ *              02 cached probe failure, power refusal or expired service;
+ *              01 identification needed and posted or already pending.
+ *            Until bound, carry possible qualified sets through destination
+ *            and resource checks; once bound consider only the known set.
+ *            Post or coalesce identification only after earlier checks
+ *            succeed. If it cannot be scheduled, use 05. Report a refused
+ *            power-up or expiry once on the next otherwise admissible
+ *            demand of that generation. Explicit later demand can post
+ *            again. Clear this one-shot report on identification success,
+ *            invalidation or sleep. Cache actual bus probe failure until
+ *            binding invalidation. Bound service including cleanup to five
+ *            seconds. Service never replays PRELOAD. See SECTION 12.
+ *            On 01, a host may explicitly retry on the same link after
+ *            the service window. On 02, report the refusal; a later
+ *            explicit request can retry, subject to cached probe failure.
+ *            On 05, retry only after the busy condition is resolved;
+ *            05 gives no indication that identification was scheduled.
+ *            No refusal authorizes START or an automatic retry.
+ * @state:    One arm per requesting origin and connection generation.
+ *            Reconnecting creates a new generation even on a reused handle.
+ *            A successful arm replaces only that owner's arm and neither
+ *            reserves nor erases space nor checks temperature. A refused
+ *            arm leaves the previous arm intact. Ordinary arms divert a
+ *            subsequent Direct or PIPE full START to store the inflated
+ *            frame. Named arms require a matching marked 0x0085 START.
+ *            Disarm succeeds even without an arm or mounted store, and
+ *            can test for disarm support. Pre-2.13 handlers can ignore the
+ *            suffix: [00][4A][FF][xx] can disarm and [00][4A][H][M] can
+ *            produce the three-byte ordinary ACK [00][4A][H].
  *            After an arm ACK or an arm request with an unconfirmed
  *            outcome (including a lost ACK), require confirmed disarm or
  *            legacy recovery before any panel START. Disarm is confirmed
@@ -1081,15 +1170,20 @@
  *            On old nordic-zephyr only a full START (which stores) or a
  *            transfer abort spends it.
  *            Full-frame START decision order (Direct 0x0070 and PIPE
- *            0x0080), after dispatcher and session gates:
+ *            0x0080), after dispatcher and session gates. Defer this order
+ *            while an accepted marked END completes locally (0x0085):
  *              1. Classify. Direct is always full-frame. For PIPE, check
  *                 origin, version and flags byte. An origin refusal
  *                 (including LAN) leaves the in-flight transfer alone.
  *                 An unknown version or missing flags byte aborts it
  *                 outside the full-frame order. Classify by bit 1 of
  *                 flags. Partial and unclassified STARTs leave arms alone.
- *              2. Take this connection's pending arm, valid or invalidated.
- *              3. Abort any in-flight transfer. The abort touches no arms.
+ *              2. Refuse a named or invalidated named arm with
+ *                 OD_ERR_STORE_FAILED, preserving it and any current
+ *                 transfer. Otherwise take the ordinary arm, if any,
+ *                 whether valid or invalidated.
+ *              3. Abort the in-flight transfer, if any. The abort touches
+ *                 no arms. Accepted marked END is outside replacement.
  *              4. Validate the rest, including length and unknown flag
  *                 bits. If validation fails, give its normal refusal.
  *              5. If the arm taken was invalidated, refuse with
@@ -1097,25 +1191,36 @@
  *                 open the slot before the START reply and refuse with
  *                 the same error if opening fails. With no arm, proceed
  *                 with the panel START.
- *            A commit under SECTION 4g invalidates pending arms. A taken
- *            arm is spent even if START is refused. Disarm and disconnect
- *            clear either kind of pending arm. A new successful PRELOAD
- *            replaces it. A refused PRELOAD leaves any pending arm
- *            unchanged. Transfer aborts, partial writes, 0x0085 and
- *            device-initiated displays leave pending arms untouched.
+ *            An ordinary arm taken at step 2 is spent even if START is
+ *            refused. At ordinary arm and armed full START, protect named
+ *            heads, reserved continuations and recognizable invalid ODM1
+ *            headers, including damaged continuations. See SECTION 12.3.
+ *            Protect ODF2/ODP2 by magic regardless of compatibility.
+ *            Refuse via [FF][4A] at arm or 0A at step 5 of START. Reject
+ *            failed lookups. Only applicable explicit ERASE can release
+ *            protected space for ordinary use. For named arms apply the
+ *            raw run or SD create/restart rules of SECTION 12 again at START.
+ *            Config commit/clear invalidates arms across origins while
+ *            preserving their kind (SECTION 4g). Disarm and disconnect
+ *            clear valid and invalidated arms. An unmarked drive START
+ *            leaves ordinary arms intact and refuses a named arm with 0B.
+ *            A marked drive requires matching named H/M (see 0x0085).
+ *            Transfer abort, partial START, unclassified PIPE START and
+ *            device-initiated displays leave pending arms intact.
+ *            Ordinary stored uploads:
  *              - A START that opens the slot erases its old content,
  *                even if the upload then fails.
  *              - A DATA or END refusal before completion (e.g. a short
  *                stream or inflate error) ends the upload without a commit
  *                or 0x73 / 0x74. Plain Direct DATA clips excess bytes.
- *                A card store cleans up as described under STORED UPLOAD.
+ *                For card cleanup, see SECTION 12, CARD STORE.
  *              - After END is accepted, a completion notification reports
  *                the STORE: RESP_DIRECT_WRITE_REFRESH_SUCCESS (0x73) = slot
  *                committed VALID (card store: file written and closed);
  *                RESP_DIRECT_WRITE_REFRESH_TIMEOUT (0x74) = it did not
  *                (the commit failed: a flash, card write or close error). The
  *                slot then reads FREE or WRITING on raw slots. On a card,
- *                see the STORED UPLOAD cleanup rule. The slot can be reused.
+ *                see SECTION 12 for cleanup and reuse.
  *              - No 0x73 / 0x74 by the completion timeout leaves the
  *                outcome unknown. Confirm slot state and digest with LIST.
  *                [0xFF][0x72] after [0x00][0x72] (Direct) or [0xFF][0x82]
@@ -1154,15 +1259,27 @@
  *            refresh starts. A full refresh (10-20 s and more) runs afterwards
  *            from the device's main loop. NO completion notification follows,
  *            and a failure during that refresh is not reported.
- * @errors:   [0xFF][0x4B] on every refusal: empty payload, invalid slot
- *            index, slot not VALID, slot recorded for another display
- *            geometry or colour scheme, no display configured, or a
- *            transfer in progress. Card store: a missing or BAD file,
- *            or no usable card, is also refused.
- *            For legacy refusals, see the image-store family banner.
- * @state:    one pending display at a time: a second request before the queued
- *            one starts replaces it. The display effect of an action (0xB2
- *            OD_ACTION_EFF_DISPLAY_SLOT) goes through the same queue.
+ * @errors:   [FF][4B] on refusal, including invalid index or payload,
+ *            unmounted store, member, unavailable or incompatible head,
+ *            unconfigured display or transfer in progress. This same
+ *            refusal can mean bounded identification was posted or
+ *            coalesced for an otherwise admissible request. Indexed DETAIL
+ *            status 5 means pending or failed identification. It conveys
+ *            neither queue admission nor successful scheduling. The host
+ *            may retry explicitly on the same link after the five-second
+ *            service window. See the family banner for legacy refusals.
+ * @state:    One pending display at a time. A newly accepted request
+ *            replaces work that has yet to start. A refusal changes neither
+ *            pending work nor cursor. Recheck role, D, K, config, medium
+ *            continuity and actual binding before service. Temperature,
+ *            resources and ownership follow SECTION 12.
+ *            A named head blocked only by a remembered payload failure
+ *            may be queued for explicit host recheck under normal
+ *            structure, qualification, policy, resources and ownership
+ *            checks. Retire the hint only after successful full
+ *            verification, durably if persisted. Failed verification
+ *            authorizes neither display nor deletion. Action runners,
+ *            including DISPLAY_SLOT, skip this BAD head.
  * @targets:  Unified (esp32-idf, nordic-zephyr nRF52840, efr32bg22-slc)
  * @since:    2.4
  * -------------------------------------------------------------------------- */
@@ -1238,6 +1355,184 @@
  * @since:    2.4
  * -------------------------------------------------------------------------- */
 #define CMD_ACTION_FIRE                0x004Du
+
+/* --------------------------------------------------------------------------
+ * @opcode: 0x004E   @name: CMD_FLASH_SLOT_DETAIL   @dir: host->device
+ * @request:  Exactly [00][4E][i], i < slot_count, or [00][4E][FF] diagnostic.
+ * @response: Indexed: exactly 20 bytes, with integers little-endian:
+ *              offsets  0..2: [00][4E][i]
+ *                          3: LIST state
+ *                          4: bits 0..1 role: 0 ungrouped, 1 head, 2 member,
+ *                             3 reserved and invalid; bits 2..5 zero;
+ *                             bits 6..7 temperature source:
+ *                             0 fresh usable, 1 configured unknown/stale,
+ *                             2 absent/unsupported, 3 reserved
+ *                          5: H (i for role 0)
+ *                       6..8: M, P, S
+ *                          9: availability of the image at H
+ *                     10..13: D (including on members)
+ *                     14..17: K (including on members)
+ *                     18..19: inclusive adjusted signed int8 sensor bounds
+ *                             in degrees C, or sentinel 7F 7F
+ *            Availability:
+ *              0 eligible at the sampled instant
+ *              1 absent, incomplete or corrupt
+ *              2 incompatible or unqualified
+ *              3 outside the adjusted sensor window
+ *              4 required sample unknown
+ *              5 controller identification pending or failed
+ *              6 insufficient staging memory
+ *              7 matching unfinished SD reservation
+ *              8 read-only legacy map (every successfully read index)
+ *            Check structure and possible qualified sets, then confirmed
+ *            payload failure, binding, actual set, temperature and memory.
+ *            5 requires at least one possible qualified match. 3..6 preserve
+ *            VALID and D on a head. A later confirmed incompatibility can
+ *            yield BAD/2. A matching confirmed payload failure yields BAD/1
+ *            on the head before binding, temperature or memory checks.
+ *            Complete incompatible or confirmed-bad groups keep roles,
+ *            reservations and stored D/K in detail. D is metadata.
+ *            Ordinary VALID has M=0, P=1, base S, stored D, K=0.
+ *            Invalid ungrouped entries have zero M/P/S/D/K except matching
+ *            ODP2, which reports role 0, H=i, its M/P/S/K, D=0, BAD/7.
+ *            SD has no continuation indexes. Normal named eligibility is
+ *            VALID role 1, status 0. A legacy-map read-only index uses the
+ *            LIST state, role 0, sampled source bits and H=i; return the
+ *            ordinary fields for VALID ODSL and zero M/P/S/D/K otherwise.
+ *            Status 8 overrides all availability, including for FREE.
+ *            Runtime ordinary-only fallback disables indexed detail.
+ *            FREE with status 1 can establish capability under 11.8.
+ *            Report bounds on a bound compatible restrictive head and
+ *            members even with missing/outside samples or staging shortfall.
+ *            Intersect [G_lo + E_high, G_hi - E_low] with [-128,126]
+ *            using widened signed arithmetic (SECTION 12). An empty
+ *            intersection fails qualification. Ordinary, advisory, unbound,
+ *            read-only, unfinished, corrupt and incompatible entries use
+ *            7F 7F. Hosts reject mixed sentinels or inverted bounds.
+ *            A sentinel or absent/reserved source gives no evidence of
+ *            restrictive-mode eligibility. Example: G_lo=25, G_hi=30,
+ *            E_high=2, E_low=1, sensor=26 gives status 3 and bytes 1B 1D.
+ *
+ *            Diagnostic: exactly [00][4E][FF][reason][arg], even unmounted
+ *            on implementing builds. Read the same evaluated config and
+ *            medium generation as INFO. Invalidate before publishing a
+ *            config or detected medium change; evaluate and publish in
+ *            service. A coherent snapshot can be read while drawing.
+ *            This reply confers neither named capability nor erase authority.
+ *              00 normal; arg 00; use indexed detail for capability
+ *              01 legacy read-only; arg 00; review config before editing
+ *              02 unmounted possible map-only change; arg is the unique
+ *                 final byte matching stored B_s on unchanged stride/count.
+ *                 I/O error or ambiguity gives 03. Decode code j as
+ *                 (arg >> (2*j)) & 3 for BWRY or GRAY4, j=0..3. Both
+ *                 00 and FF are possible. Never adopt the suggested map
+ *                 automatically; a match does not prove a valid config.
+ *              03 incomplete/conflicting identity; arg 00; retry read
+ *                 or restore valid matching config
+ *              04 raw recovery block; mandatory arg:
+ *                 01 correct key/media access fault and retry
+ *                 02 restore valid matching config and retry mount
+ *                 03 corrupt key or unresolved evidence; preserve for
+ *                    inspection or explicitly factory reset
+ *                 04 restore original part, selection and bounds; explain
+ *                    the loss of foreign recovery evidence on reset
+ *                 05 damaged/unresolved raw layout with trustworthy
+ *                    selection and key; preserve and try matching config
+ *                    before considering reinitialization
+ *              05 incomplete factory reset; arg 00; complete authorized reset
+ *              06 other unavailability, including absent hardware, ambiguous
+ *                 selection or unusable card; arg 00
+ *              07 named unsupported on this medium/build; arg 00
+ *              08 unrecognized raw IDIS version; arg observed byte 00 or
+ *                 03..FE (01/02 recognized; FF reserved as erased)
+ *            Priority: physical selection failure, matching RESET, key
+ *            or read uncertainty, unsupported version, ordered format
+ *            decisions (including 02 exception), config/map refusal,
+ *            read-only, unsupported named, other unavailability, normal.
+ *            Healthy ordinary-only raw and unqualified SD sockets use 07.
+ *            Raw damage (04/05), reset (05) and map-only refusal (02)
+ *            precede 07. SD uses only 00, 06 and 07. A qualified socket
+ *            without a usable card uses 06. Hosts requery after changes
+ *            and treat unknown reasons, reserved arguments, wrong echoes,
+ *            inconsistent replies or wrong lengths as unavailable.
+ * @errors:   After ordinary gates, [FF][4E] on invalid length/index,
+ *            unsupported operation, unmounted or busy indexed access,
+ *            read failure, or diagnostic snapshot being reevaluated.
+ * @state:    Indexed detail samples the configured source without panel
+ *            power or identification, even for FREE. Estimate staging
+ *            without reservation. No payload scan, arm change or queue
+ *            admission. A fresh sample cannot promise later eligibility.
+ *            Warn before arming a restrictive mode with an unknown or
+ *            unavailable source. Diagnostics perform no lookup, probing,
+ *            recovery, bus access or mutation.
+ * @limits:   Indexed BLE reply requires ATT MTU 23 plaintext or 40 SEC2.
+ *            Never truncate it.
+ * @collision: [00][4E][FF] alone is a legacy plaintext decrypt refusal.
+ *            Require all five bytes for a diagnostic reply.
+ * @targets:  Qualified Unified esp32-idf, nRF52840 and efr32bg22-slc;
+ *            diagnostic on implementing ordinary-only backends too.
+ * @since:    2.13
+ * -------------------------------------------------------------------------- */
+#define CMD_FLASH_SLOT_DETAIL          0x004Eu
+
+/* --------------------------------------------------------------------------
+ * @opcode: 0x004F   @name: CMD_FLASH_REINITIALIZE   @dir: host->device
+ * @request:  Prepare exactly [00][4F][00][reason][arg].
+ *            Confirm exactly [00][4F][01][token:8].
+ * @response: Prepare [00][4F][00][token:8]; confirm [00][4F][01].
+ * @errors:   After gates, [FF][4F] for every refusal or operational failure.
+ * @purpose:  Logically discard an inaccessible raw store and remount empty
+ *            v2. Payload remnants can survive. Use physical factory reset
+ *            for sanitization. Claim, config, bonds and secrets remain.
+ * @state:    Require CLAIMED and a live sealed SEC2 BLE session outside
+ *            claim mode and quarantine. Refuse plaintext, LAN, locked,
+ *            unclaimed, SD, mounted stores and unsupported targets.
+ *            Both steps take exclusive mutation ownership and require fresh
+ *            matching DETAIL diagnostic 02 with map byte, 04 with arg 05,
+ *            or 08 with version byte. Prove complete L=C=E, unambiguous
+ *            selected store, dedicated range, verified bounds and current
+ *            geometry, two stable sector reads, and a clean key or matching
+ *            valid format key. Refuse pending RESET, foreign/unreadable
+ *            evidence, 03, transfers, arms, queued draws, raw SPI and
+ *            config work. Use independently checked current layout.
+ *            Prove physical identity under SECTION 12. For an ordinary-only
+ *            fixed NOR lacking a reliable serial require a clean key at
+ *            both checks, stable board ID, selection, bus, CS, model,
+ *            capacity, range, identity class and continuous attachment.
+ *            Hardware must prove replacement breaks the session. This
+ *            exception excludes removable media and recovery resumption.
+ *            Prepare makes no writes. Issue one fresh opaque eight-byte token
+ *            unique in the session and expiring after 30 seconds. Bind it
+ *            to owner, session generation, config, part, bounds, diagnostic,
+ *            record and whole-sector snapshot. Release the lock while
+ *            awaiting confirmation. New preparation replaces it. Invalidate
+ *            on sleep, session end, reset, config, selection, record or store
+ *            change. Consume on original owner's first confirmation attempt
+ *            even if it fails. Refuse changed evidence or token.
+ *            After prepare the host identifies the store and gets explicit
+ *            human consent to losing all images. For 04/05 warn a matching
+ *            config may recover older images. For 08 first offer firmware
+ *            supporting the observed version, show that version and warn
+ *            discard can make intact newer images unreadable. Confirm the
+ *            exact diagnostic (e.g. prepare [00][4F][00][08][7E]); never
+ *            substitute damage for unsupported version or trust suspect offsets.
+ *            After confirmation admission invalidate cursor, arms and hints.
+ *            Persist fresh CLEARING, replacing a matching format record
+ *            atomically. Follow SECTION 12 uninterrupted format and verify
+ *            empty remount and clean key before ACK. Use its recordless
+ *            sequence for the fixed NOR exception. Finish locally across
+ *            disconnect while ownership is continuous. Reply only to the
+ *            original session. Failure or lost ACK can include data loss;
+ *            require new discovery and consent, never replay confirmation.
+ * @timing:   Allow 130 s for confirm, including up to 241 sector erases
+ *            (96.4 s at 400 ms), verification and key operations. Qualify
+ *            worst-case latency and service BLE and the watchdog. Refuse
+ *            before mutation if these and storage guarantees cannot be met.
+ * @limits:   ATT MTU >= 31 for largest sealed reply.
+ * @targets:  Unified raw storage with qualified recovery and owner gating.
+ * @since:    2.13
+ * -------------------------------------------------------------------------- */
+#define CMD_FLASH_REINITIALIZE         0x004Fu
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x0050   @name: CMD_AUTHENTICATE   @dir: host->device
@@ -1569,11 +1864,11 @@
  * @response: [0x00][0x70] (RESP_DIRECT_WRITE_START_ACK) on accept.
  * @errors:   [0xFF][0x70] (RESP_DIRECT_WRITE_ERROR path) on setup failure;
  *            [0xFF][0x70][err][0x00] with an UPLOAD-START error of SECTION
- *            4i, among them OD_ERR_STORE_FAILED (0x0A, @since 2.10) when a
- *            PRELOAD arm was invalidated or its slot cannot be opened
- *            (see 0x004A).
+ *            4i. OD_ERR_STORE_FAILED (0x0A) means named-arm conflict, spent
+ *            invalidated ordinary arm or ordinary destination unavailable
+ *            (see the order in 0x004A).
  * @state:    Begins a full-frame image session. Follow the START decision
- *            order in 0x004A, including replacement of an active transfer.
+ *            order in 0x004A and the local completion ordering in 0x0085.
  * @limits:   START plaintext <= 200 bytes (encrypted: fit within 154 budget).
  * @targets:  Firmware | NRF54 | Silabs | NRF52811
  * -------------------------------------------------------------------------- */
@@ -1585,7 +1880,13 @@
  * @response: [0x00][0x71] (RESP_DIRECT_WRITE_DATA_ACK) per chunk.
  * @errors:   [0xFF][0x71] on write/decompress/overflow; for a partial (0x76)
  *            session the NACK data byte is an OD_ERR_PARTIAL_* code.
- * @state:    must follow a 0x70 or 0x76 START; also carries partial-stream data.
+ *            A live drive failure during DATA ends the session with
+ *            [FF][71], including a missing or rejected later-pass LUT.
+ * @state:    Continues an accepted 0x70, 0x76 or 0x85 session. For marked
+ *            0x85 each DATA must be nonempty and is ACKed exactly [00][71].
+ *            Refuse excess, overflow, invalid zlib input and nonsequential
+ *            internal writes. Never clip named DATA. Owner/deadline rules
+ *            are in 0x0085.
  * @limits:   <= 230 bytes (unencrypted) / <= 154 (encrypted).
  * @targets:  Firmware | NRF54 | Silabs | NRF52811
  * -------------------------------------------------------------------------- */
@@ -1603,13 +1904,21 @@
  *              [0x00][0x74] RESP_DIRECT_WRITE_REFRESH_TIMEOUT (timed out).
  *            With no panel attached BUSY reads idle, so the ACKs and 0x73
  *            arrive as for a real panel. This also applies to panel writes
- *            via 0x0076 partial, 0x0080 PIPE and 0x0085 drive write.
- *            For a stored upload, 0x73 / 0x74 report the store commit.
- *            See CMD_FLASH_PRELOAD (0x004A) for completion timeout.
- * @errors:   [0xFF][0x72] if incomplete (missing bytes / zlib flush) or if
- *            completion fails to start after the ACK.
- * @state:    Finalizes the 0x70 session and refreshes the panel or commits
- *            the slot, as selected by CMD_FLASH_PRELOAD.
+ *            via 0x0076 partial, 0x0080 PIPE and live 0x0085 drive.
+ *            For an ordinary stored upload, 0x73 / 0x74 report the slot
+ *            commit (0x004A). For marked 0x0085, 0x73 means verified storage
+ *            and 0x74 means verified storage did not complete (0x0085).
+ * @errors:   [FF][72] for incomplete input (missing bytes / zlib flush)
+ *            or failure to start completion after ACK. For live drive END,
+ *            only an actual final refresh timeout after ACK reports [00][74].
+ *            Other drive END faults, including after ACK, use [FF][72].
+ *            [00][73] means the whole live drive write completed. The 0C
+ *            runtime error byte is exclusive to the 0x85 START reply.
+ *            A Direct 0x70 session keeps its own response rules.
+ * @state:    Finalizes an accepted 0x70, 0x76 or 0x85 session.
+ *            Marked 0x85 requires exactly [00][72] or [00][72][00],
+ *            with exact complete input and no etag tail. Its owner,
+ *            acceptance and verified completion rules are in 0x0085.
  * @limits:   -
  * @targets:  Firmware | NRF54 | Silabs | NRF52811
  * -------------------------------------------------------------------------- */
@@ -1655,7 +1964,8 @@
  *            (0x02 unused.) Any geometry/etag NACK clears the device's
  *            displayed_etag. See SECTION 4; do NOT emit OD_ERR_PIPE_START_* here.
  * @state:    requires 1bpp panel; x and width must be multiples of 8; old_etag
- *            must equal the currently displayed etag.
+ *            must equal the currently displayed etag. Defer admission
+ *            while an accepted marked END completes locally (0x0085).
  * @limits:   START plaintext <= 200 bytes.
  * @targets:  Firmware | NRF54      (NOT Silabs, NOT NRF52811)
  * -------------------------------------------------------------------------- */
@@ -1696,17 +2006,18 @@
  *              0x07 OD_ERR_PIPE_START_RECT_INVALID          (partial).
  *            Also the UPLOAD-START errors of SECTION 4i in the same frame:
  *              0x08 OD_ERR_NEEDS_MIGRATION,
- *              0x0A OD_ERR_STORE_FAILED (full: a PRELOAD arm was
- *                   invalidated or its slot cannot be opened; see 0x004A.
- *                   @since 2.10).
+ *              0x0A OD_ERR_STORE_FAILED (full: pending named arm conflict,
+ *                   invalidated ordinary arm or destination unavailable
+ *                   for ordinary use; see 0x004A, @since 2.10).
  *            (0x04 unused.) See SECTION 4; do NOT emit OD_ERR_PARTIAL_* here --
  *            0x03/0x05/0x06/0x07 mean different things in the two namespaces.
  * @state:    For full-frame START, follow the 0x004A decision order.
- *            After dispatcher and session gates, a PIPE START refused
- *            for its origin leaves any in-flight transfer alone. Every
- *            other PIPE START aborts it, including one with an unknown
- *            version or too short for its flags byte.
- *            A new session starts with seq = 0.
+ *            After dispatcher and session gates, origin refusal and a
+ *            classified full START with a named-arm conflict preserve an
+ *            in-flight transfer. Other PIPE STARTs abort it, including
+ *            one with an unknown version or a missing flags byte. Defer
+ *            START admission until any accepted marked END completes
+ *            locally (0x0085). A new session starts with seq = 0.
  * @limits:   window/ack_every 1..32; frame <= PIPE_MAX_FRAME (244).
  * @targets:  Firmware      (NOT NRF54, NOT Silabs, NOT NRF52811)
  * -------------------------------------------------------------------------- */
@@ -1827,9 +2138,11 @@
  *            the whole point. A raw command that re-initialises between calls
  *            is useless for register debugging, because the reset silently
  *            discards whatever the previous call staged.
- *            OPEN first aborts any in-flight direct-write transfer (they share
- *            one panel object). A BLE disconnect force-closes the session, so
- *            a dropped link cannot leave the rail powered or the panel driving.
+ *            OPEN first aborts any in-flight direct-write transfer (they
+ *            share one panel object). Defer OPEN admission while an accepted
+ *            marked END completes locally (0x0085). A BLE disconnect
+ *            force-closes the raw session, so a dropped link cannot leave
+ *            the rail powered or the panel driving.
  * @limits:   one frame carries <= 244 bytes total, so a single CMD moves ~240
  *            data bytes; chain 0x02 DATA for more. BUSY timeout <= 90000 ms.
  * @security: no special case -- it sits in the normal dispatch switch and so
@@ -1867,12 +2180,24 @@
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x0085   @name: CMD_DRIVE_WRITE_START   @dir: host->device
- * @request:  [0x00][0x85][mode:1][refresh:1][flags:1][rsv:2]
+ * @request:  LIVE (STORE_ONLY clear):
+ *            [0x00][0x85][mode:1][refresh:1][flags:1][rsv:2]
  *              [old_etag:4 BE]            present IFF flags bit3 ETAG (2.5)
  *              [x:2][y:2][w:2][h:2] LE    present IFF flags bit4 RECT (2.6)
  *              [uncompressed_size:4 LE]   present IFF flags bit0 COMPRESSED
  *              [first data bytes...]
- * @response: [0x00][0x85][mode:1][passes:1][temp_c:1] on accept.
+ *            NAMED STORE (2.13): [00][85][M][00][flags][H][P]
+ *              [T:4 LE if compressed][D:4 LE].
+ *            Exactly flags 20 (11 bytes) or 21 (15 bytes); refresh 0,
+ *            no other flags and no inline pixels. D is mandatory even
+ *            when zero and covers the complete uncompressed payload.
+ *            For 21 require T = computed total and advertised
+ *            OD_TRANSMISSION_MODE_STREAMING_DECOMPRESSION
+ *            (0x20 transmission_modes bit 0). Select plain
+ *            before arming when compression is unavailable. DATA carries
+ *            exactly one RFC 1950 zlib DEFLATE stream (CINFO <= 1, FDICT
+ *            clear, FCHECK and Adler-32 valid, no trailing bytes).
+ * @response: LIVE: [00][85][mode][passes][temp_c] on accept.
  *              `mode`   = the mode ACTUALLY SELECTED. The device enforces the
  *                         mode's temp_policy (display_mode packet,
  *                         opendisplay_structs.h): under policy SUBSTITUTE it
@@ -1884,9 +2209,14 @@
  *                         duplicate the mode table.
  *              `temp_c` = device's best panel-temperature estimate, int8
  *                         two's complement in degrees C; 0x7F = unknown.
- * @errors:   [0xFF][0x85][err:1][mode:1], err = OD_ERR_DRIVE_* (SECTION 4e).
+ *            NAMED STORE: exactly [00][85][M][P][7F] on accept. 7F means
+ *            temperature was not sampled. Wait for this exact ACK.
+ * @errors:   [FF][85][err][mode]. See SECTION 4e for the echoed mode
+ *            and unchanged gate and malformed-frame precedence. Named
+ *            storage never emits 06, 09 or 0C.
  *
- * @doc: A full-frame write that names the config-declared DRIVE MODE up front.
+ * @doc: Live writes and named storage select a config-declared drive mode.
+ *       The following live upload rules apply with STORE_ONLY clear.
  *
  *       WHY NOT JUST REUSE 0x0070. The mode has to be known at START: this
  *       driver uploads the waveform as part of the init sequence, BEFORE the
@@ -1917,7 +2247,7 @@
  *                          the displayed etag -> 0x09 ETAG_MISMATCH, refused
  *                          before binding drive data or sending panel commands
  *                          for the write. 0 = the host claims nothing.
- *                          Any accepted 0x0085 clears the displayed etag; set
+ *                          An accepted live 0x0085 clears the displayed etag; set
  *                          a new one with 0x0072 END's new_etag. Send only to
  *                          proto_minor >= 5: older firmware ignores flags it
  *                          does not know and would read old_etag as data.
@@ -1967,21 +2297,141 @@
  *                          Firmware from 2.5 refuses bit4 BAD_ARGS as
  *                          reserved, so trying it is safe on any device that
  *                          takes ETAG.
- *         bits5-7 reserved, must be 0; refused BAD_ARGS from 2.5 on, so a
- *                          later flag cannot be misread by this firmware.
- * @rsv:   2 bytes, must be 0 unless INLINE_LUT. (Per-upload temperature was a candidate here;
- *         resolved instead by device-side temp_policy enforcement + the ACK's
- *         temp_c -- see @response.)
- * @state: a START that takes ownership aborts any in-flight transfer.
- *         Data flows via 0x0071, and the session finalises with 0x0072.
- *         A sequence containing an escape this target does not implement is
- *         refused AT START with 0x07 SEQ_UNSUPPORTED, without sending any
- *         step of the refused sequence. Panel power-up, a separate binding
- *         probe and the bound set's sleep sequence may still perform I/O
- *         (see the drive-sequence escape table in opendisplay_structs.h).
- * @timing: a pass boundary is a panel REFRESH and can land on ANY data chunk;
- *         hosts must size per-chunk ack timeouts for the slowest declared
- *         mode, not for link latency (observed refreshes: ~2.5 s to 35 s).
+ *         bit5 STORE_ONLY  named storage. Route before the live reserved mask.
+ *                          A parser without named support rejects bit 5
+ *                          with 01 BAD_ARGS under the reserved mask, before
+ *                          live dispatch. Legacy parsers from 2.5 refused
+ *                          this reserved bit; pre-2.5 can
+ *                          ignore it and draw the tail as pixels. Never use
+ *                          marked START as discovery; see 11.8.
+ *         bits6-7 reserved, must be 0.
+ * @rsv:   Live: 2 bytes, zero unless INLINE_LUT. Marked: H and P.
+ * @state: Live START that takes ownership aborts any in-flight transfer.
+ *         Accepted marked END finishes locally before START admission.
+ *         When this owner has a valid or invalidated named arm, unmarked
+ *         START refuses with 0B before replacement and keeps the arm.
+ *         DATA and END use 0x0071 and 0x0072.
+ *         Preflight the requested sequence before execution. 07 means
+ *         the unsupported escape, pin or window caused refusal before
+ *         sending any step of that sequence. Separate panel power-up,
+ *         a binding probe or the sleep sequence may still do I/O.
+ *         See SECTION 4e for the LUT and runtime failure rules.
+ *         A live runtime fault terminates the transfer and clears the
+ *         displayed etag. Earlier changes may be visible. Stop sending
+ *         this transfer and discard cached prior image identity. Recover
+ *         with an unclaimed full frame. Failed transfers never commit
+ *         END's new etag or send refresh success.
+ *
+ *         Route marked START before changing live state, taking a fresh
+ *         panel binding or descriptor, replacing/aborting a transfer or
+ *         powering the panel. Unsupported marked START changes no active
+ *         transfer or displayed etag, even with malformed H or P.
+ *         Marked START without a matching named H/M refuses with 0B and
+ *         leaves any arm in place. A short header lacking either field
+ *         leaves any arm in place and follows normal malformed-frame
+ *         precedence. Once matched, spend the named arm even if subsequent
+ *         validation fails; an invalidated match is spent and refused 0B.
+ *         At the busy check, an active transfer from any owner or origin
+ *         causes [FF][85][08][M]. The matching arm is already spent.
+ *         Leave that transfer, any unrelated work and displayed etag
+ *         intact. Revalidate mode, binding, resources, destination and arm
+ *         before mutation.
+ *         Prepare and verify only the raw head stride before ACK. For SD,
+ *         reserve and verify a new file or verify a matching restart under
+ *         continuity before ACK. Hold the whole destination until complete.
+ *         Restart writes a complete new stream from payload offset zero.
+ *         Never unlink, partially resume or automatically replace a
+ *         committed SD image. See SECTION 12 for backend rules.
+ *
+ *         Marked DATA and END use Direct for T uncompressed bytes. Inflate
+ *         once and append in order, with no offset on the wire. A wrong
+ *         owner refusal leaves the transfer alone. Admitted owner DATA
+ *         or END error before acceptance aborts without publication or
+ *         completion. END acceptance is one serialized transition after
+ *         exact input validation, successful enqueue of [00][72] to the
+ *         original owner and release of the pre-commit transport barrier.
+ *         Disconnect, failed enqueue, timeout or barrier abort before
+ *         acceptance prevents publication. Bound the device's wait for the
+ *         next owner DATA or END using the target's Direct inactivity
+ *         policy where implemented. Expiry aborts and releases ownership
+ *         without publication. Processing an admitted command within its
+ *         ACK budget does not count as inactivity. An ACK seen before a later
+ *         barrier failure is inconclusive.
+ *
+ *         Acceptance ends the abortable transfer and starts local
+ *         completion. Finish once, holding exclusive store and config
+ *         ownership. A disconnect, transfer abort, duplicate DATA/END or
+ *         attempted replacement from any origin cannot cancel it. Send the
+ *         completion only to the still-current owner. Serialize Direct,
+ *         partial, PIPE and drive START, and SPI RAW OPEN, behind local
+ *         completion. Use normal command queuing and existing dispatcher
+ *         gates and busy rules where applicable. For queued commands,
+ *         recheck the requesting link/session and apply normal command
+ *         admission only after local completion releases ownership.
+ *         Compare the CRC of exactly T inflated bytes with START D before
+ *         publication. A mismatch after ACK reports [00][74], leaving the
+ *         raw head FREE or SD reservation unfinished. Check payload before
+ *         raw publication and again after head program. For SD verify
+ *         committed bytes through a fresh reader after writer close with
+ *         continuity and cache invalidation (SECTION 12). Only verified
+ *         storage of START D warrants [00][73]. [00][74] can leave a
+ *         reservation or published file whose final verification failed.
+ *         Late [FF][72], [00][74] or missing completion is failure or
+ *         uncertain outcome. Rediscover with INFO and DETAIL; metadata
+ *         alone cannot confirm the attempt or current payload integrity.
+ *         No marked transfer step refreshes or changes displayed etag.
+ *         Replacing stored content invalidates its cursor identity.
+ *
+ *         Named client sequence:
+ *           - Discover under 11.8, read exact CONFIG_READ, and use ordered
+ *             delivery and one serialized owner. Keep the same connection
+ *             and secure session through commit, without transparent
+ *             renewal. Render top-level M, check bounds and compression,
+ *             compute D and prepare all bytes before arm. Deduplication
+ *             requires role, index, M/P/S, D and compatible K; an unresolved
+ *             binding or D alone cannot prove identity.
+ *           - Require exact named PRELOAD ACK. Compare an exact second
+ *             CONFIG_READ snapshot including calibration and wrapped
+ *             packets. Disarm and discard on change or failed read.
+ *             A later commit invalidates the arm. Legacy firmware can ACK
+ *             a named request in the ordinary three-byte form; a refused,
+ *             lost, short or wrong arm reply forbids START. Confirm
+ *             [00][4A][FF] -> [00][4A] or use legacy recovery before a
+ *             panel START. Never use live START to clear an arm.
+ *           - Send one marked START. H/M/P cannot distinguish a delayed
+ *             duplicate after identical re-arm. After ambiguous START or
+ *             possible queued duplicate stop, abort and retire the link.
+ *             Any explicit retry starts with discovery, fresh config,
+ *             rendering and arm. Transports that replay requests across
+ *             generations need a separate contract.
+ *           - Verify each exact DATA, END and completion reply. After 73
+ *             require fresh DETAIL with VALID role-1 H/M/P/S/D match
+ *             before reporting verified commit. Temporary ineligibility
+ *             does not change this test. No automatic retry, fallback,
+ *             rollback, display or erase after ambiguity or failure.
+ *             DISPLAY ACK reports queue acceptance only.
+ * @timing: A live pass boundary can refresh on START or any DATA chunk;
+ *          budget ACK waits for the slowest requested pass.
+ *          Named storage waits (seconds):
+ *            START: max(10, slot_stride / 4096 x 0.4 + 20) from INFO,
+ *                   covering head erase/verify or full SD reservation,
+ *                   sync and verification or restart verification.
+ *            Each DATA and END ACK: 90, including deferred stride erases
+ *                   and writes triggered by a single chunk or final inflate.
+ *            Completion after END ACK: 130, including readback/publication.
+ *          These are host wait budgets. Check resources, worst-case
+ *          operation time and session lifetime at PRELOAD and again at
+ *          START before mutation. The same START wait applies to raw,
+ *          SD creation and SD restart. Include the entire SD reservation,
+ *          sync and readback or restart check. For each DATA and END ACK,
+ *          bound every deferred stride erase that one chunk or final
+ *          inflate output can trigger, plus writes and inflate work.
+ *          A compressed chunk can reach multiple or all later strides.
+ *          Refuse if any deadline cannot be met: PRELOAD reason 06 or
+ *          marked START backend refusal 0B. A 47-sector stride gives a
+ *          38.8 s START allowance. The other 94 sectors in a three-pass
+ *          run can use 37.6 s of one ACK budget.
+ *          Losing a START ACK can cost the replaced image.
  * @targets:  Unified (esp32-idf, nordic-zephyr, efr32bg22-slc) | Silabs
  * @since:    2.3 (DRIVER_MIGRATION.md Rev 2)
  * -------------------------------------------------------------------------- */
@@ -1992,7 +2442,8 @@
 #define DRIVE_WRITE_FLAG_PIPELINED     0x02u   /* refused on Unified */
 #define DRIVE_WRITE_FLAG_ETAG          0x08u   /* old_etag:4 BE after the header (2.5) */
 #define DRIVE_WRITE_FLAG_RECT          0x10u   /* x,y,w,h:2 LE each after old_etag (2.6) */
-#define DRIVE_WRITE_FLAG_RESERVED      0xE0u   /* bits 5-7: refused BAD_ARGS (2.5) */
+#define DRIVE_WRITE_FLAG_STORE_ONLY    0x20u   /* named store (2.13) */
+#define DRIVE_WRITE_FLAG_RESERVED      0xE0u   /* live parser rejection mask; route STORE_ONLY first */
 
 /* ==========================================================================
  * SECTION 2 -- RESPONSE / STATUS BYTES (8-bit)
@@ -2022,20 +2473,22 @@
 #define RESP_FLASH_DISPLAY             0x4Bu
 #define RESP_ACTION_INFO               0x4Cu
 #define RESP_ACTION_FIRE               0x4Du
+#define RESP_FLASH_SLOT_DETAIL         0x4Eu
+#define RESP_FLASH_REINITIALIZE        0x4Fu
 #define RESP_AUTHENTICATE              0x50u
 #define RESP_ENTER_DFU                 0x51u
 #define RESP_POWER_OFF                 0x52u
 #define RESP_DEEP_SLEEP                0x53u
 
 /* Direct-write family (Firmware / NRF52811 + shared). The completion
- * notifications also apply to PIPE. Interpret them by the START disposition
- * (panel or PRELOAD-armed slot), see CMD_FLASH_PRELOAD. */
+ * notifications also apply to PIPE. Interpret them by START disposition:
+ * live panel, ordinary slot (0x004A) or verified named storage (0x0085). */
 #define RESP_DIRECT_WRITE_START_ACK        0x70u
 #define RESP_DIRECT_WRITE_DATA_ACK         0x71u
 #define RESP_DIRECT_WRITE_END_ACK          0x72u
-/* Panel refresh or slot commit succeeded. */
+/* Live panel write, ordinary slot commit or verified named storage succeeded. */
 #define RESP_DIRECT_WRITE_REFRESH_SUCCESS  0x73u
-/* Panel refresh timed out or slot commit failed. */
+/* Panel refresh timed out, ordinary commit failed or named storage was not verified. */
 #define RESP_DIRECT_WRITE_REFRESH_TIMEOUT  0x74u
 #define RESP_DIRECT_WRITE_ERROR            0xFFu   /* direct-write NACK status (== RESP_NACK) */
 
@@ -2053,8 +2506,8 @@
 
 /* @collision: [0x00][0x73] is either a CMD_LED_ACTIVATE ACK or an upload
  *   completion notification after END (0x0072/0x0082). In the latter case,
- *   START determines whether it reports panel refresh or slot commit
- *   success (0x004A). Distinguish by command context. Do not send
+ *   START selects live refresh, ordinary commit or verified named commit.
+ *   Distinguish by command context. Do not send
  *   LED_ACTIVATE while waiting for upload completion. */
 
 /* ==========================================================================
@@ -2151,20 +2604,52 @@
 
 /* --------------------------------------------------------------------------
  * 4e. DRIVE-WRITE errors -- scope: CMD_DRIVE_WRITE_START (0x0085) ONLY.
- *     NACK frame: [0xFF][0x85][err][mode].  Byte values overlap 4a/4b as
- *     usual -- scoped by the echoed opcode.
+ *     NACK frame: [FF][85][err][mode]. Marked START and errors 0B/0C
+ *     echo the requested mode, with zero if unavailable. Other live
+ *     refusals echo the request except TEMP_RANGE, which names the
+ *     substituted mode when substitution is refused for stream sizing.
+ *     A short live header may report mode zero. 0A belongs to SECTION 4i.
+ *
+ *     Live START: preflight the requested drive sequence. On 07 send no
+ *     step of the refused sequence (unsupported escape, pin or window).
+ *     Separate power-up, binding probe and sleep I/O remain possible.
+ *     Use 02 for LUT resolution failure before pass 0 executes (e.g. a
+ *     short or unreadable LUT header). Refusal by the existing pass-0
+ *     family lint (missing slot, CRC or lint rejection) uses 07. Keep
+ *     existing validation timing: a panel without a LUT family check can
+ *     first fail a missing slot at the executing LUT step, which uses 0C.
+ *     04 covers invalid stream size/malformed compressed input and,
+ *     where supported, INLINE_LUT prefix rejection before pass 0: malformed
+ *     or truncated table, CRC/lint rejection or cache admission failure.
+ *
+ *     Use 08 for BUSY timeout during pass-0 bring-up before its first
+ *     image marker, or START admission on a target unable to preempt a
+ *     panel user. A live START refusal with 08 clears displayed etag;
+ *     retry with an unclaimed full frame once available.
+ *     Use 0C if drive execution aborts before START ACK after any
+ *     requested pass has attempted its first reset or other panel
+ *     operation. Examples include a validated escape failing in use, a
+ *     short sequence or LUT read, stale config during execution or a bus
+ *     fault. A BUSY timeout during an intermediate refresh reached in
+ *     START (even for pass 0), or a missing/rejected LUT for a later pass
+ *     reached during START uses 0C. The pass-0 bring-up exception above
+ *     still applies. Argument, config and temperature refusals, stale
+ *     ETAG and THE ASK retain their meanings and order.
+ *
+ *     Marked START: 01 syntax, 02 missing/unusable config, 03 bad mode,
+ *     04 P or T mismatch, 05 excluded/unqualified mode or unsupported
+ *     compression, 07 unusable sequence or marker budget, 08 busy
+ *     admission, 0B arm or backend refusal. 06, 09 and 0C are live-only.
  * -------------------------------------------------------------------------- */
-#define OD_ERR_DRIVE_BAD_ARGS          0x01u   /* short payload / reserved != 0 */
+#define OD_ERR_DRIVE_BAD_ARGS          0x01u   /* invalid syntax or reserved fields */
 #define OD_ERR_DRIVE_NO_CONFIG         0x02u   /* no display, or no drive data */
 #define OD_ERR_DRIVE_BAD_MODE          0x03u   /* mode_index not in config */
-#define OD_ERR_DRIVE_BAD_SIZE          0x04u   /* declared size != passes*frame */
+#define OD_ERR_DRIVE_BAD_SIZE          0x04u   /* size or stream/prefix refusal at START */
 #define OD_ERR_DRIVE_UNSUPPORTED       0x05u   /* e.g. PIPELINED on this target */
 #define OD_ERR_DRIVE_TEMP_RANGE        0x06u   /* temp outside mode range, temp_policy = REJECT */
-/* START refused for an unsupported sequence escape before sending any
- * step of the sequence. A binding probe may have run. */
+/* START preflight refused a sequence before sending any of its steps. */
 #define OD_ERR_DRIVE_SEQ_UNSUPPORTED   0x07u
-#define OD_ERR_DRIVE_PANEL_BUSY        0x08u   /* the panel stayed BUSY while pass 0 was
-                                                * brought up; transient, retry */
+#define OD_ERR_DRIVE_PANEL_BUSY        0x08u   /* admission or live pass-0 bring-up */
 #define OD_ERR_DRIVE_ETAG_MISMATCH     0x09u   /* flags ETAG: old_etag != the displayed
                                                 * etag; the panel was not touched and the
                                                 * displayed etag is now 0 -- send a full
@@ -2172,6 +2657,11 @@
                                                 * built-in controller lost its record of
                                                 * the glass and asks for it, etag kept --
                                                 * see 0x0085 THE ASK (2.6) */
+/* Named START admission: absent, mismatched or invalidated arm, or backend
+ * refusal. Also unmarked drive START with a pending named arm. @since 2.13 */
+#define OD_ERR_DRIVE_STORE_REFUSED     0x0Bu
+/* Terminal live drive execution fault before START ACK. @since 2.12 */
+#define OD_ERR_DRIVE_RUNTIME           0x0Cu
 
 /* --------------------------------------------------------------------------
  * 4i. UPLOAD-START errors -- scope: the START of CMD_DIRECT_WRITE_START
@@ -2179,8 +2669,8 @@
  *     where each START's NACK puts its error: [0xFF][0x70][err][0x00],
  *     [0xFF][0x76][err][0x00] (4a namespace), [0xFF][0x80][err][0x00]
  *     (4b). Codes 0x08 and 0x09 belong to this START namespace. Code 0x0A
- *     applies only to 0x0070 and full PIPE 0x0080 STARTs at step 5 of the
- *     0x004A decision order. Partial writes (0x0076 or partial PIPE 0x0080)
+ *     applies only to 0x0070 and classified full PIPE 0x0080 STARTs
+ *     under the 0x004A decision order. Partial writes (0x0076 or partial PIPE 0x0080)
  *     and drive writes (0x0085) never emit 0x0A.
  * -------------------------------------------------------------------------- */
 #define OD_ERR_NEEDS_MIGRATION         0x08u   /* config has no drive packets for the
@@ -2190,9 +2680,9 @@
                                                 * brought it up; transient, retry. Not
                                                 * sent by PIPE, which ACKs before the
                                                 * panel comes up */
-/* Step 5 of the full-frame START order (0x004A) found an invalidated arm
- * or could not open the armed slot. The host stops.
- * @since 2.10 */
+/* Full-frame START refused a pending named arm before replacing any
+ * transfer, spent an invalidated ordinary arm or could not use the ordinary
+ * destination. The host stops. @since 2.10 (named-arm conflict 2.13) */
 #define OD_ERR_STORE_FAILED            0x0Au
 
 /* --------------------------------------------------------------------------
@@ -2201,26 +2691,28 @@
  *     NACK frame: [0xFF][0x41|0x42|0x45][err][0x00] where specified.
  *     BUSY is checked at commit (single 0x0041, final 0x0042 or 0x0045).
  *     Refuse with OD_ERR_CONFIG_WRITE_BUSY while a Direct, partial, PIPE
- *     or drive transfer or a store transaction (including ERASE) is in
- *     progress, while a display is queued or a refresh runs, or while a
- *     display pass reads the stored config.
+ *     or drive transfer or store transaction (including ERASE, marked
+ *     upload through verified completion, or recovery) is in progress,
+ *     while a display is queued or a refresh runs, or while a display
+ *     pass reads the stored config.
  *     A boot screen that has not started is not a queued display: it
  *     reads the config when it draws. A device may still answer BUSY for
  *     it, but only if the boot screen can draw while the connection
  *     stays open.
- *     A host upload's refresh or store transaction ends no later than
- *     its 0x73 / 0x74.
- *     Staging chunks are exempt from BUSY. A refused write changes no
- *     committed state or pending arms. A refused commit ends a chunked
- *     write; the host retries from 0x0041. A config commit remounts the
- *     raw store.
- *     Only a committed 0x0041, final 0x0042 or successful 0x0045
- *     invalidates all pending PRELOAD arms. This holds across BLE and
- *     LAN connections at commit, regardless of reply delivery.
- *     Serialize the BUSY check and commit against START (0x004A), store
- *     transactions and display work. The BUSY rule prevents a commit
- *     during an armed START's transfer or store transaction, so no
- *     further overlap rules apply.
+ *     An upload's refresh or store transaction ends no later than
+ *     its completion reply. Staging chunks are exempt from BUSY.
+ *     On an implementing image store validate candidate config coverage
+ *     at commit under SECTION 12, CONFIG ADMISSION. Refusal uses
+ *     OD_ERR_CONFIG_WRITE_FAILED [FF][41|42][00][00]. A refused commit
+ *     ends the chunked write and preserves committed config and arms.
+ *     The host retries from 0x0041. CONFIG_CLEAR has no candidate
+ *     generation to check. It follows the existing clear gates and
+ *     BUSY rules. Apply checked mount rules before a destructive remount.
+ *     A committed 0x0041, final 0x0042 or successful 0x0045 invalidates
+ *     pending PRELOAD arms and preserves each arm's kind, across all
+ *     origins and regardless of reply delivery. Serialize BUSY and
+ *     config commit/clear against PRELOAD, START, store transactions
+ *     through completion and display work.
  *     Factory config import runs at boot, before mounting the store or
  *     establishing any connection, so there are no arms to invalidate.
  *     CMD_DEEP_SLEEP PERSIST does not count as a config write here.
@@ -2554,14 +3046,19 @@
  *       dropped. Zero-length DATA, or DATA / END with no upload in progress
  *       (including DATA from a link whose transfer another client's START
  *       aborted) -> [0xFF][0x71] / [0xFF][0x72]. A DATA or END NACK during
- *       an upload aborts it. For START, see rule (11).
+ *       an ordinary upload aborts it. For marked owner and END acceptance
+ *       rules, see 0x0085. For START, see rule (11).
  *  (10) REFUSE COMPRESSION IT CANNOT TAKE. A START with 4 or more payload
  *       bytes is compressed; refuse it with [0xFF][0x70] when
  *       transmission_modes bits 0 and 1 are both clear, or when the display
  *       cannot inflate.
  *  (11) ALLOW START TO REPLACE A TRANSFER. An admitted full-frame START
- *       aborts the current transfer at step 3 of the CMD_FLASH_PRELOAD
- *       decision order. Disconnect also aborts its transfer.
+ *       aborts the current transfer at step 3 of CMD_FLASH_PRELOAD.
+ *       A full START with a named-arm conflict refuses before replacement.
+ *       Accepted marked END completes locally outside transfer
+ *       replacement. Defer a subsequent START until local completion
+ *       releases ownership. Disconnect aborts only the owner's abortable
+ *       transfer (see 0x0085).
  *  (12) BE OPEN WITHOUT A KEY WHEN UNCLAIMED, except in claim mode (MSD
  *       status bit 2), where uploads get [0xFF][0x70][0xFD]. OpenDisplay
  *       firmware enters claim mode for up to 10 minutes after a first flash.
@@ -2581,7 +3078,8 @@
  *       (needs drive data) or [0xFF][0x70][0x09][0x00] (panel busy) where
  *       applicable. For other refusals, see rules (7), (10) and (12).
  *   (3) Answer an opcode it does not implement with [0xFF][cmd_lo].
- *   (4) Abort an upload that has received no DATA for 60 s.
+ *   (4) Abort a legacy upload that has received no DATA for 60 s.
+ *       See 0x0085 for marked upload inactivity and ACK rules.
  *   (5) Present a linear frame where the controller allows it; layout
  *       quirks are the last resort.
  *   MAY: any extension (11.8). An extension that is present MUST behave as
@@ -2611,7 +3109,8 @@
  *   (3) FLOW: one command per write, then wait for its reply. Time out on
  *       every wait, never wait forever. Minimum timeouts: START 10 s, each
  *       DATA 30 s, END 90 s, panel 0x73 / 0x74 after END 130 s. See
- *       CMD_FLASH_PRELOAD for armed START and store completion timeouts.
+ *       CMD_FLASH_PRELOAD for ordinary armed START and completion,
+ *       and 0x0085 for all marked transfer deadlines.
  *   (4) IDENTIFY with 0x0046. If old firmware answers [0xFF][0x46] or nothing
  *       within 2 s, carry on without it and treat the display as having no
  *       security unless MSD bits or a refusal frame say otherwise. With
@@ -2646,21 +3145,23 @@
  *  (10) SEND [0x00][0x70] (no payload unless compressing), then exactly the
  *       frame size in DATA chunks of at most 230 bytes on BLE or 4092 on LAN,
  *       then [0x00][0x72][0x00].
- *  (11) ACCEPT OLD-FIRMWARE VARIATIONS for panel uploads: a [0x00][0x72]
+ *  (11) ACCEPT OLD-FIRMWARE VARIATIONS for legacy panel uploads: a [0x00][0x72]
  *       in place of the last [0x00][0x71] (auto-END: send no END, wait for
  *       0x73 / 0x74); a late [0x00][0x72] just before [0x00][0x73]. For a
  *       panel upload, 0x73 means "the display reports a refresh". Restart a
  *       panel upload from START after any NACK to 0x70-0x72.
- *       For a stored upload, 0x73 reports a successful slot commit. Follow
- *       CMD_FLASH_PRELOAD. Disable every automatic retry and fallback for
+ *       For an ordinary stored upload, 0x73 reports a successful slot
+ *       commit. Follow CMD_FLASH_PRELOAD. For named storage follow exact
+ *       0x0085 ACK, explicit END and verification rules. Disable every automatic retry and fallback for
  *       that upload, including PIPE to Direct and compressed to
  *       uncompressed. Stop on a refused, lost or malformed armed START
  *       reply. Begin any retry with a new PRELOAD. Follow the disarm rule
  *       before a panel START after a confirmed or uncertain arm.
  *  (12) MAP REFUSALS: [0xFF][0x70][0x08][0x00] the display needs a config
  *       update; [0xFF][0x70][0x09][0x00] busy, retry a panel upload once
- *       after >= 5 s; [0xFF][0x70|0x80][0x0A][0x00] invalidated arm
- *       or slot open failed, see CMD_FLASH_PRELOAD;
+ *       after >= 5 s; [FF][70|80][0A][00] pending named arm conflict,
+ *       invalidated ordinary arm or destination unavailable for ordinary
+ *       use, see CMD_FLASH_PRELOAD;
  *       [0xFF][0x41|0x42][0x02][0x00] configuration is read-only;
  *       [0xFF][0x41|0x42|0x45][0x01][0x00] config busy, back off and
  *       restart the whole write from 0x0041 or resend 0x0045. Treat
@@ -2793,14 +3294,538 @@
  *   Pipe transfer        0x0080-0x0082 windowed upload         0x20 transmission_modes bit 4
  *   Partial update       0x0076                                0x20 partial_update_support != 0
  *   Drive modes          0x0085, packets 0xAE-0xB1, 0xB0       IDENT flag 0x01 CONFIG_DRIVEN
+ *   Named storage        replayable 2-8 pass images (12)      verified backend, below
  *   Firmware update      0x0051 ENTER_DFU, SMP, AppLoader      IDENT fw_target 0x01-0x06
  *   More colour schemes  SEVEN_COLOR (7), RGB (100-102)        color_scheme itself
  *   Device extras        buttons, sensors, LEDs, buzzer, deep  their config packets /
  *                        sleep, image store, NFC               opcodes
  *   There is no common capability field: each extension is detected from its
  *   own existing signal.
+ *
+ *   Named storage (2.13) requires a valid 2.x READ_IDENT with proto_minor
+ *   at least 13, mounted FLASH_INFO with recognized backend
+ *   (absent byte means raw; 1 means SD), and valid indexed FLASH_SLOT_DETAIL
+ *   with availability other than 8. Reconfirm after config, connection,
+ *   session or medium change. Diagnostic DETAIL, failed indexed DETAIL,
+ *   INFO, PRELOAD or a version alone cannot establish capability.
+ *   Discover before extended PRELOAD. A diagnostic can be available on an
+ *   unmounted or ordinary-only backend. Advertise the implemented minor
+ *   only after meeting all applicable earlier and current requirements.
+ *   Until conformance, existing firmware continues to report 2.10.
+ *
+ *   Named storage requires explicit mode selection; warn before using
+ *   EXPERIMENTAL. Use only qualified modes and no partial, delta,
+ *   substitution or fallback. REJECT and SUBSTITUTE modes both skip for
+ *   unknown or unsafe replay temperature; mode 0 remains available
+ *   separately. Qualified boards are ESP32 raw or SD, raw XIAO nRF52840
+ *   and raw BG22 subject to memory, flash/OTA size, recovery storage and
+ *   NOR identity. BG22 retains its eight-slot cap; all stores cap at 240.
+ *   nRF54 and Telink have no named storage. Existing awake TIMER, button
+ *   and ESP32 WAKE support and monitoring limits still apply in addition
+ *   to per-image checks.
  * ========================================================================== */
 #define OD_STANDARD_PROTO_MINOR        9u      /* READ_IDENT proto_minor >= this: the display
                                                 * conforms to SECTION 11 (@since 2.9) */
+
+/* ==========================================================================
+ * SECTION 12 -- NAMED IMAGE STORAGE
+ * ==========================================================================
+ * Image-store opcodes are in SECTION 1. See SECTION 11.8 for discovery.
+ *
+ * 12.1 NAMED IDENTITY AND ADMISSION
+ *
+ * Use display 0's configured instance and the effective drive set. H is the
+ * head index, M its mode index, P its pass count, S its resolved scheme, F the
+ * uncompressed bytes of one pass and T = P * F. Pass j occupies logical bytes
+ * [j * F, (j + 1) * F). Planes and controller halves are parts of the same
+ * pass. Resolve scheme FF to the display scheme and compute F from the
+ * effective mode geometry including layout, strides, planes and padding. Check
+ * positive F, T <= UINT32_MAX and backend bounds before narrowing. Named
+ * storage admits only qualified independent full-screen sequence-driven modes
+ * with P in 2-8. Mode 0 keeps its ordinary single-frame contract. Named P=1 is
+ * rejected during render preparation, arm, START, import and replay. A legacy
+ * client could otherwise mistake it for a mode-0 image with an identical
+ * digest. Live named P=1 remains available under its live rules.
+ *
+ * Qualification is target-local and matches board, panel IC and binding, exact
+ * qualified controller recipe, mode, resolved geometry/map/layout/scheme/P,
+ * BUSY parameters and behavior-affecting B1 and AE fields, decoded sequence,
+ * patches, LUT selection and waveform contents, temperature policy and sleep
+ * ending. Equivalent encoding, labels and unrelated modes do not determine
+ * qualification. Require validated accessible LUTs, including CRC16, size,
+ * inflation and target support. Require evidence that all accepted panel codes
+ * and permitted policies and endings support independent repeated playback,
+ * from varying prior glass, without a mandatory scrub or an external refresh
+ * budget. Exclude prior-dependent, FAST, native, unsupported or malformed
+ * modes and GRAY8. A restrictive configured window may narrow the tested
+ * interval. Widening it, making it advisory or removing it requires
+ * qualification for that behavior. Missing or withdrawn qualification makes a
+ * group incompatible and preserves reservation.
+ *
+ * Preflight all passes with no panel I/O at arm, START before erase, and
+ * replay. Walk to the effective end for each pass, including patches and LUT
+ * references, and require the executor's ordered budgets: one IMAGE of F for
+ * packed rows, IMAGE for plane 0 then plane 1 with their respective part byte
+ * counts, or IMAGE_SLICE 0/2 then 1/2 with their respective part byte counts
+ * and qualified controller selections. Budgets must be positive and total
+ * exactly F. Reject any missing, extra or mixed marker, and any form the
+ * target cannot execute correctly. Check any qualified restriction on
+ * uncompressed pixel codes during commit readback and playback. Later passes
+ * may hold values established by earlier passes. Reject a mode if its
+ * restrictions cannot be checked in bounded memory.
+ *
+ * Use CRC-32/ISO-HDLC, equivalent to zlib.crc32 with initial API CRC zero.
+ * Serialize integers little-endian. D covers the complete T uncompressed
+ * stored bytes in pass order, including in-frame padding. Exclude transport,
+ * file/slot headers and inter-slot gaps. Zero is valid. The mode fingerprint
+ * K is CRC-32 over the following concatenation. Items 1-2 form the raw,
+ * unframed prefix. Only items 3-4 contribute records, each serialized as
+ * type:u8 | body length:u16le | stored body.
+ *
+ * 1. ASCII ODK1 followed by the base ODF1 identity bytes at offsets 4-18.
+ * 2. Configured panel_ic_type:u16le followed by a binding byte, 0 for default
+ *    or 1 for alternate.
+ * 3. Effective record B1 and then effective record AE for M, with their full
+ *    stored bodies.
+ * 4. For each pass, its effective record AF, including slot byte, stored CRC16
+ *    and waveform data. Repeat a reused slot. A LUT slot FF contributes the
+ *    three bytes AF 00 00. A missing required LUT fails verification.
+ *
+ * Use the first matching packet for the instance and mode or masked LUT ID as
+ * the executor would. Unwrap alternate records to their inner type and body. K
+ * includes the stored sleep sequence, AE encoding, patches, windows and tails.
+ * Exclude packet numbers, unrelated modes, unreferenced LUTs and calibration.
+ * Keep K per image. Recompute it for the current config and binding before
+ * replay. A mismatch, missing mode or incompatible P/S/F prevents drawing and
+ * leaves ordinary storage intact. CRC detects accidental corruption and
+ * provides no medium authentication.
+ *
+ * 12.2 CONFIG ADMISSION
+ *
+ * For an image-store implementation applying this section, check config writes
+ * at commit by walking the entire candidate generation to the config CRC
+ * boundary and verifying required reads and record bounds, including bytes
+ * needed to identify each record. Distinguish overflow of the 32-entry runtime
+ * index from a malformed, truncated or unreadable walk. Track the first
+ * relevant B1 and B4 and the loss of required default and alternate records.
+ * Keep first-match semantics. Refuse a write that newly evicts a required
+ * identity record. For an already oversized config, an unrelated edit is
+ * allowed when both walks complete, the previously unindexed records retain
+ * ordinal and bytes, no further required record is lost and both effective
+ * identities are unchanged. See SECTION 4g for the commit refusal. Allow
+ * restoring index coverage and re-evaluate store access separately. A failed
+ * walk cannot establish absence of a candidate or the use of a map fallback.
+ * Incomplete config evidence during selection stops the step.
+ *
+ * Compare the legacy bounded-index identity L and the checked full-walk
+ * identity C, each expressed as the CRC-32 of ODF1 bytes 4-18. Prove the
+ * identity E actually used by the current ordinary executor. With a read
+ * failure E is unknown. For BWRY and GRAY4, both calculations include the
+ * effective map and defined fallbacks. The card compares file identity and
+ * never formats on config mismatch. Named admission requires complete config
+ * evidence and all required indexed default or alternate records.
+ *
+ * 12.3 RAW STORE
+ *
+ * For raw storage prove medium and bounds and resolve pending recovery before
+ * authorizing a new format. Read the entire superblock sector twice
+ * independently, uncached. Require matching 32-byte prefixes and erased FF in
+ * both remainders. A recognized prefix has IDIS at 0, version 1 or 2 at 4,
+ * nonzero count at 5 (at most 32 for v1 and 240 for v2), zero at 6-7 and
+ * 16-31, nonzero sector-aligned stride:u32le at 8 and geometry hash (v1) or
+ * base identity CRC B_s (v2) at 12. Check count against the selected usable
+ * capacity and stride. A stable syntactically valid prefix or fully erased
+ * sector can still be the result of damage. A read failure or disagreement
+ * leaves the store offline. IDIS with version FF is damaged. IDIS with an
+ * unsupported non-FF version is preserved offline and reports that version.
+ * Other nonblank unrecognized sectors are damaged. Never infer virgin storage
+ * from missing magic.
+ *
+ * With a complete config walk, apply these rules in order.
+ *
+ * 1. A fully erased sector can be freshly initialized and a recognized v1 can
+ *    be migrated destructively only with L = C = E and an unambiguous usable
+ *    layout. A fresh format can discard surviving slot bytes even with an
+ *    erased superblock. Re-upload v1 images after migration.
+ * 2. For recognized v2 and unchanged stride/count, mount normally if B_s = L =
+ *    C = E. It performs zero erases.
+ * 3. For unchanged stride/count with L != C and E equal to either and matching
+ *    B_s, expose only matching ordinary ODSL slots for playback, with INFO,
+ *    LIST and diagnostics. Protect named reservations as occupied BAD and
+ *    refuse writes and erase. Disarm is available. Report indexed detail
+ *    status 8 only on a backend implementing indexed detail.
+ * 4. Preserve unresolved identity disagreement offline. With unchanged
+ *    stride/count and a BWRY or GRAY4 identity mismatch, test a possible
+ *    map-only change by holding identity bytes 0-13 fixed and comparing all
+ *    256 final bytes against B_s. Preserve a possible map-only change offline.
+ *    Report the unique matching byte when available, and offline unresolved
+ *    identity on ambiguity.
+ * 5. With L = C = E and an established changed base identity or stride/count,
+ *    a geometry change can authorize the raw format procedure below. A
+ *    mode-only edit gives no format authority. Incomplete evidence or
+ *    unresolved selection leaves the store offline.
+ *
+ * Warn before a map change or config edit on a read-only mount that previously
+ * playable stored images may go offline. For example a BWRY custom B1 just
+ * past the runtime index may become effective when reordering brings it
+ * inside, leaving an E4 store offline. Restore write access without deleting
+ * images by installing a valid fully indexed config for the actual display
+ * that preserves the stored map, geometry, stride and count. Never invent a
+ * map to satisfy B_s. If the owner keeps the changed map, preserve the layout
+ * until the owner explicitly confirms discard through reinitialization where
+ * available or authorizes a physical factory reset. Discarded images require
+ * re-upload. Factory reset also clears claim, bonds and config. ERASE_ALL
+ * cannot repair an unmounted layout. UNCLAIM preserves images. Live uploads
+ * remain available when permitted by the current config. An offline store
+ * reports zero INFO geometry. A temporary per-image allocation failure does
+ * not change a mounted INFO or prevent LIST. Check actual requirements
+ * separately at begin, queue and draw.
+ *
+ * Use the existing IDIS v2 superblock, ordinary ODSL headers, addressable
+ * count and ordinary stride. Let B = 32 for BG22 and ESP32 and B = 256 for
+ * nRF52840. A named image uses P consecutive complete slots, H < count, P <=
+ * count - H and F <= stride - B. Slot i begins at 4096 + i * stride. Logical
+ * offset x uses slot H + floor(x / F) at offset B + (x mod F). Bound every
+ * access by the selected range, pass boundaries and page rules. Only a head is
+ * a draw address.
+ *
+ * Every member's first 32 bytes are as follows. Bytes 32 through B-1 are
+ * erased FF.
+ *
+ *     Offset   Contents
+ *     0-3      4F 44 4D 31 (ODM1)
+ *     4-7      FC, S, P, pass index j
+ *     8-11     pixel width and height, two u16le
+ *     12-15    F:u32le
+ *     16-19    D:u32le
+ *     20-23    K:u32le
+ *     24-27    H, M, 00, 00
+ *     28-31    CRC-32 over bytes [0, 28)
+ *
+ * Require position i = H + j, P in 2-8, valid header CRCs and mutually
+ * identical group fields H/M/P/S/geometry/F/D/K. Follow references only after
+ * validating their bounds. Read at most eight constituent headers. A read
+ * failure never means free. An erased header reads FREE. A complete orphan
+ * continuation proven to have no complete matching group reads reusable
+ * WRITING. A recognizable damaged header or incomplete head reads BAD. An
+ * incompatible complete head reads BAD and keeps its continuations reserved.
+ * Use the existing Nordic ODSL CRC over [0, 20) only for ODSL. Dispatch by
+ * magic first. Legacy firmware treats ODM1 as free and can reclaim it after
+ * rollback. Back up retained named images for rollback. A distinct magic
+ * prevents an older player from drawing one pass as an ordinary image.
+ *
+ * Before any erase validate the complete destination run under exclusive
+ * ownership. Admit only free or proven reusable slots, or exact replacement of
+ * one complete group with the same H and P. Refuse overlaps, reserved members
+ * of other groups and unclassified BAD data. Erase and verify the head stride
+ * before START ACK. Erase and verify each later stride at its first payload
+ * output. Write no header until all destinations are prepared and the complete
+ * payload has passed readback, D and pixel checks. Program continuation
+ * headers once in ascending order, verifying each, then publish H with one
+ * program. Re-read all headers and recompute D from media after the last
+ * program. Allow named writes only on media qualified to preserve payload
+ * during the header program, including the page shared on 32-byte layouts. On
+ * detected post-program mismatch, erase and verify only the failed head's
+ * first sector if ownership and medium are certain. A failed verification or
+ * lost reply can leave a published group. Require inspection before retry. An
+ * abort before publication releases ownership without eager cleanup.
+ *
+ * Ordinary PRELOAD and armed ordinary Direct or PIPE START protect every named
+ * head, reserved continuation and recognizable invalid ODM1 header. A grouped
+ * head can be explicitly erased by erasing and verifying its whole stride,
+ * releasing matching tails as WRITING. Refuse ERASE of a reserved
+ * continuation. Allow explicit single-index ERASE of an orphan or corrupt
+ * slot, without touching neighbors. ERASE_ALL erases and verifies header
+ * sectors in ascending order, stopping at the first failure. An interrupted
+ * erase may leave a visible header over corrupt payload, requiring explicit
+ * retry. Never resume a slot erase, reclaim or ERASE_ALL after reboot. No
+ * durable deletion is promised before ACK.
+ *
+ * Raw format and factory reset
+ *
+ * Resolve the selected physical store before mount or reset. Preserve
+ * selection of the lowest enabled AUTO instance with identical duplicates
+ * accepted and conflicting records at that instance unavailable. Use a durable
+ * atomic recovery record outside the image store and settings wipes. Bind it
+ * to immutable board ID, backing medium type, unique chip identity and
+ * verified physical range. SPI bus, CS, instance, priority, partition label,
+ * model and capacity are insufficient identifiers. Confirm the identity and
+ * bounds again under ownership. A fixed controller identity substitutes for a
+ * chip ID only if independent replacement is impossible. Keep version, phase,
+ * CRC and the exact original and intended format prefixes. A normal
+ * same-layout upgrade writes no recovery record.
+ *
+ * Unreadable or corrupt records, uncertain identity, same chip with different
+ * bounds or a proven foreign pending record block mount, including ordinary
+ * playback. Preserve a foreign record until the original store returns or a
+ * new authorized physical factory reset replaces it. Restore the original
+ * selection and range for recovery. With a clean record and reliable ordinary
+ * selection, capacity and I/O but missing or unusable chip serial, allow
+ * ordinary-only operation subject to the config rules. Report named support
+ * unavailable, refuse indexed detail and protect recognizable ODM1
+ * reservations as occupied BAD. On such a fixed part a newly authorized format
+ * uses the same erase and verification order without phase records. A cut
+ * loses consent and recovery starts at the clean-record rules with the actual
+ * evidence. Require proof that replacement breaks the authorizing session
+ * before enabling owner-confirmed reinitialization on serial-less media.
+ *
+ * For an authorized raw format, verify media, config and old bytes under one
+ * exclusive hold. Persist and verify CLEARING, erase and verify the entire old
+ * superblock sector, erase and verify the new header sectors, then persist and
+ * verify PUBLISHING. Publish the new 32-byte prefix once and verify it. Clear
+ * and confirm the record durably before mount. Failed steps leave the store
+ * offline. Never program a torn page in place.
+ *
+ * On interruption the record cannot authorize an erase. After an exact match,
+ * independently re-read the sector twice and recheck the config. Preserve
+ * unsupported versions. Retry failed reads and repair incomplete config. If
+ * either format phase finds all FF with L = C = E, or a valid v2 mountable
+ * normally or read-only, retire the record and repeat the clean-record checks,
+ * preserving any published slots. Also retire CLEARING on a recognized v1 or
+ * v2 prefix exactly matching the saved original. Otherwise, for a proven
+ * possible map-only change with a unique matching byte, preserve offline with
+ * the record intact and offer restoration. Preserve any other stable
+ * unresolved sector or layout offline with its record intact. Failed
+ * retirement leaves the store offline. Recheck under the same lock after
+ * retirement. A new format needs fresh authorization. Older firmware may have
+ * published a different layout. A recognizable apparently new layout can also
+ * be damaged. Neither history authorizes resuming old erases. Resolve
+ * outstanding recovery before rollback.
+ *
+ * Factory reset uses independently proven current selection, never a saved
+ * record's address. A newly authorized physical reset can replace even a
+ * foreign record with RESET. This discards the absent part's recovery
+ * information and leaves its contents unsanitized. Try to persist RESET but
+ * continue the authorized scrub if marker persistence fails. Erase and verify
+ * the superblock sector and the entire slot area, trying every safely
+ * reachable sector, stopping on loss of identity, bounds or ownership. Clear
+ * the record only after full blank verification and never clear a
+ * still-foreign record. Any failed record operation or any unverified byte
+ * makes this attempt incomplete even if the store appears blank. A persisted
+ * RESET blocks mount and cannot authorize a scrub by itself. Retry only with
+ * authorized reset service on the original proven part and report incomplete
+ * erase even when the later factory-reset stages finish. If marker write and
+ * scrub both fail, durable isolation is uncertain. Verify a retry before
+ * transfer of ownership. Config clear and UNCLAIM preserve recovery records.
+ * Factory reset cannot erase an absent card.
+ *
+ * 12.4 CARD STORE
+ *
+ * Keep /OD/NNN.ODF, FAT rules and ordinary ODF1 byte-compatible. One named
+ * file occupies one addressable index. A qualified card backend recognizes the
+ * following OD_ODF2_HEADER_SIZE-byte headers, followed by T bytes of
+ * contiguous passes. The header magics are OD_ODF2_MAGIC and OD_ODP2_MAGIC.
+ *
+ *     Offset   ODF2 (committed)                  ODP2 (unfinished reservation)
+ *     0-3      4F 44 46 32                       4F 44 50 32
+ *     4-18     ODF1 identity bytes               same
+ *     19       00                                H
+ *     20-23    D:u32le                           zero
+ *     24-27    M, P, S, 00                       same
+ *     28-31    F:u32le                           same
+ *     32-35    K:u32le                           same
+ *     36-39    CRC-32 over its bytes [0, 36)     CRC-32 over its bytes [0, 36)
+ *
+ * Choose the parser by magic. An absent file at the slot path reports FREE.
+ * For ordinary ODF1 keep the existing FITS rule: require magic, current
+ * identity bytes 4-18 and exact length 24 + ordinary frame size to report
+ * VALID with its stored digest. An ordinary file that fails FITS is BAD.
+ * Verify the ordinary payload CRC when displayed. For ODF2 or ODP2 require
+ * exact length 40 + T, P in 2-8, reserved zeros, valid header CRC and checked
+ * bounds. Classify incomplete files by their observed state after the
+ * operation: absent is FREE, an exact current ODP2 is a restartable BAD
+ * reservation, and a torn or unrecognized file is BAD and requires explicit
+ * erase. A structurally valid late ODF2 publication can still be listed and
+ * requires payload verification at playback.
+ *
+ * The card is removable and unencrypted. A PC can place ordinary ODF1 files or
+ * committed ODF2 files at managed paths. Apply the same format, current
+ * identity and compatibility checks to imported files as to device-written
+ * files. ODF2 must also match K/P/S/F and pass full payload CRC and pixel
+ * checks before playback. An ODP2 is never playable and only an exact
+ * reservation grants restart. A PC can read or replace the bytes, so CRCs
+ * establish accidental integrity only. Inspect the current card for new
+ * operations and preserve its identity through every guarded transaction.
+ *
+ * Keep ordinary same-card replacement and cleanup under the continuity rules
+ * below. At ordinary PRELOAD and START check the existing magic independently
+ * of ODF1 length and protect either named magic even if malformed or
+ * incompatible. To accept an armed ordinary START, delete any replaceable old
+ * file, create the replacement and reserve its full length before the ACK.
+ * Refuse with 0A if it cannot be opened and prepared. Write the frame as it
+ * arrives and the ODF1 header last. Send 0x73 only after successful close.
+ * On failed or aborted ordinary upload, remove the new destination file
+ * when the transaction still has cleanup authority. If removal fails or after
+ * power loss, classify whatever remains by FITS (absent is FREE, partial
+ * file is BAD). Never clean up on a replacement card.
+ *
+ * Named START and named failure cleanup never remove a pathname. Explicit
+ * ERASE and ERASE_ALL remove the corresponding managed files on the verified
+ * current card. Factory reset removes every /OD/NNN.ODF, then /OD if empty.
+ * A config commit or unclaim does not remove card files. An absent card
+ * keeps its files through factory reset. The device never formats a card
+ * or changes unmanaged files. An old reader sees ODF2 as BAD and an old
+ * writer can delete either named file during ordinary replacement. Save
+ * named files before downgrade.
+ *
+ * New named stores use exclusive creation. Only a matching ODP2 at the exact
+ * regular-file path, with current identity, H, M/P/S/F/K, zeros, exact length
+ * and CRC, permits explicit restart. It reports LIST BAD and indexed
+ * availability 7 with role 0, H=i, M/P/S/K and D=0. It cannot be displayed.
+ * Require fresh arm and exact destination classification at START on the card
+ * present then. Reserve full length, write, sync and verify ODP2 before ACK.
+ * For restart reopen and check the reservation under exclusive ownership
+ * without create, truncate or unlink. Restart from file offset 40 and rewrite
+ * every payload byte against the new START D. Invalid length, header or pass
+ * count grants no restart rights. Replace a committed file only with separate
+ * explicit user ERASE, followed by rediscovery. ERASE, ERASE_ALL and factory
+ * reset may delete managed named paths.
+ *
+ * On enabled sockets apply continuity from the first lookup through
+ * verification and cleanup for all modifying transactions, including ordinary
+ * Direct and PIPE, directory creation, erase and reset. Verify live 16-byte
+ * card ID and latch any removal before access. A removal permanently revokes
+ * that transaction. Check current ID and removal generation before each
+ * physical sector write, including FAT, directory, allocation, sync and close
+ * writes, and recheck at sync and verification. Propagate failure to the disk
+ * and mount layers. On failed continuity or uncertain write, revoke write
+ * authority and discard mount and dirty state without sync, close or unlink.
+ * Named cancellation always uses discard-only teardown. Ordinary cancellation
+ * may close and clean up on proven same-card continuity with checks before
+ * unlink and after close. No cleanup on a replacement mount. FAT serial,
+ * sampled presence and CMD13 alone are insufficient. Require pin validation, a
+ * removal latch, and measured bounds proving no replacement can accept an
+ * in-flight write or a write after the final check. Gate named playback and
+ * storing together. On unqualified sockets keep ODF1, project imported
+ * ODF2/ODP2 as BAD, protect their magic against ordinary replacement, and
+ * withhold indexed detail and named arm. Guarded ordinary transfers must
+ * continue to meet their existing ACK, DATA, END and post-ACK timing.
+ *
+ * After receiving T bytes, sync and read back the entire payload, checking D
+ * and pixel codes before publication. Publish the final ODF2 header last, sync
+ * and close. That last sector rewrite can also affect up to 472 payload bytes.
+ * Under continuing card ownership discard writer, filesystem and disk caches.
+ * Remount the same guarded card without device reinitialization and reopen
+ * read-only. Verify exact directory length, exact final header, fresh D from
+ * media, successful reader close and final continuity before 73. Errors after
+ * END ACK report 74. Never clean up a failed named transfer by pathname. A
+ * matching reservation can restart from zero. A torn or unknown file needs
+ * explicit erase. A late failure can leave a header-valid file visible. FAT
+ * gives no atomic replacement guarantee.
+ *
+ * For named SD playback require a contiguous PSRAM allocation of T within the
+ * board limit. Estimate per-image memory at queue and check again at service.
+ * Verify the reopened identity and complete payload while staging. Close and
+ * release card access and bus before panel power. Use the verified buffer
+ * throughout. An isolated file read failure can skip that candidate after
+ * bounded retry only with a healthy same volume, successful cleanup and
+ * independent directory access. Uncertain filesystem, volume, bus or common
+ * allocation stops selection. Retain hints or rescan on the next trigger.
+ * Preserve LIST truncation/detail refusal on I/O error.
+ *
+ * 12.5 BINDING AND REPLAY
+ *
+ * Qualify the exact first B4 body or proven absence on a fixed-controller
+ * board. With proven absence on a qualified fixed-controller board, bind the
+ * default set without probing and use K binding byte 0. A dual-controller
+ * board requires an approved recipe. For a recipe that probes, named use
+ * requires a successful result. Share successful MATCH and NO_MATCH with
+ * existing drive paths for the current config generation and instance. MATCH
+ * uses only the alternate. NO_MATCH uses only the default. An unusable or
+ * unqualified recipe is incompatible. A pending or failed probe gives no named
+ * binding. A failed read is never a successful non-match. Keep named-only
+ * failures latched until reset, deep wake, config change, presence failure,
+ * BUSY timeout or a successful live probe. An unrun power refusal can retry on
+ * a later demand. Preserve the live probe and fallback rules.
+ *
+ * Read side-effect-free metadata before choosing. Enumerate qualified possible
+ * sets matching M/P/S/F and K without inferring hardware from the file. If
+ * none matches, skip without probing. Before probing reject candidates already
+ * excluded by temperature, memory, known-panel rule or earlier refusal.
+ * Release physical store access to prepare the tentative choice and reopen
+ * only after releasing panel power. Compare config/medium generation,
+ * H/M/P/S/D/K and actual binding before queue. A changed medium, generation or
+ * uncertain ownership stops selection. One identification attempt per
+ * selection or explicit demand, and one shared attempt per WAKE event. With no
+ * pending demand, boot, wake and invalidation do not start probes. No negative
+ * binding evidence persists across deep sleep, so an unresolved mismatch can
+ * consume one identification cycle on each eligible wake. Qualify that energy
+ * cost.
+ *
+ * For an otherwise admissible host request refused solely for pending
+ * identification, reserve service time and a sleep hold and post or coalesce
+ * one bounded request while the requesting link remains connected. Complete or
+ * cancel it, including releasing its hold, within five seconds of first
+ * posting. Coalescing cannot extend the deadline. Do not replay the command,
+ * report unsolicited completion or schedule automatic retry. The action path
+ * prepares its pick in the current step. A probe capable of resetting the
+ * controller clears displayed etag, partial RAM and warm reuse before probing,
+ * even if aborted. Shut down any warm drive with its original controller/pins
+ * first and require a full refresh before any further partial write. Keep
+ * glass evidence only when the probe cannot refresh.
+ *
+ * For a restrictive glass interval [G_lo, G_hi], qualify sensor high and low
+ * error bounds E_high and E_low with outward rounding, sample age, instrument
+ * uncertainty, thermal lag and operating drift through the full waveform.
+ * Evaluate a fresh signed whole-degree reading against
+ * [G_lo + E_high, G_hi - E_low] intersected with [-128, 126], using widened
+ * arithmetic. An empty interval is incompatible. A stale, missing or
+ * unsupported sample is unknown.
+ * Unrestricted and ADVISORY modes can draw without a sample. REJECT and
+ * SUBSTITUTE both skip on unknown or outside the adjusted interval. Stored
+ * playback never substitutes. Use one fresh sample for the selection step and
+ * take another after verification just before pass 0. Qualify automatic
+ * navigation against repeated staging and dropped draws near the window edge.
+ * Narrow the automatic pre-probe filter by the measured worst pre-pass drift
+ * if required, and withhold automatic qualification if the interval is empty
+ * or repeatable thermal oscillation remains. There is no upload temperature
+ * gate. The final sample authorizes the complete sequence. TEMP_PATCH samples
+ * separately at the start of its pass, including its unknown branch, and
+ * cannot change eligibility or select a different mode. Detail reports the
+ * source and uses the same sample for availability, without panel power.
+ *
+ * Queue ACK means accepted, with identity including role, D and K checked
+ * again before activation. Check config, binding, medium, policy and resources
+ * under ownership. A refusal changes neither pending work nor cursor. Defer an
+ * accepted draw during temporary ownership conflicts, and drop it if its
+ * identity or final eligibility fails. A WAKE step uses an admission snapshot
+ * from before preparation. Recheck admitted host activity (including brief
+ * admissions), claim, battery, safe mode and sleep through preparation,
+ * queueing and staging. Serialize final authorization with owner admission
+ * before the first image command. Once started, host activity alone does not
+ * interrupt subsequent passes. A replacement has its own authorization and
+ * cannot be cancelled by the old job. Preserve gates for raw panel ownership,
+ * pending draws and transfers.
+ *
+ * For every raw named draw, including unrestricted and repeated draws, verify
+ * headers and independently read all T payload bytes, D and pixel rules before
+ * any image command. Keep the physical store and drive context held through
+ * replay. Save the cumulative CRC after each pass. During the streaming drive,
+ * verify the exact scratch bytes and pixel codes before sending, and compare
+ * each pass checkpoint before sending the last chunk that permits refresh. A
+ * mismatch withholds that chunk and suppresses that and later refreshes. SD
+ * drives only from the verified staged buffer. Clear etag before the first
+ * image command. Begin pass 0 and finish each pass once with ownership
+ * retained until completion. Stop all panel clocks on the first read, bus,
+ * sequence or BUSY fault and release resources once. After failure treat a
+ * started draw as unknown and restart at pass 0 on a later accepted request.
+ * Record glass identity only on complete success.
+ *
+ * For a failed payload scan, require two independent complete scans under
+ * continuous ownership with identical metadata and the same wrong computed D,
+ * or the same invalid code at the same offset with equal computed digests,
+ * before remembering BAD. Revalidate raw headers and bypass caches. For SD
+ * reopen read-only with discarded caches and verified same-card continuity and
+ * cleanup. Otherwise treat the draw as failed without recording a payload
+ * hint. A streaming mismatch, failed commit, I/O error, lost ownership,
+ * resource/temperature miss or panel fault does not establish BAD. A hint
+ * binds to physical medium, config and H/D/K. Require fresh structural
+ * identity for a hit. Invalidate affected hints before any mutation, even an
+ * aborted one, and clear on format, config commit, reset or medium change. If
+ * hints survive a power-latch wake, confirm durable invalidation before a
+ * mutation can make an old tuple match repaired content. Keep hints bounded
+ * and separate from retained glass evidence. Their eviction only means a later
+ * draw may fail verification again.
+ * ========================================================================== */
 
 #endif /* OPENDISPLAY_PROTOCOL_H */

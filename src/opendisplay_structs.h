@@ -19,7 +19,7 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.19  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.20  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
  *   LAST CHANGED        2026-12-13
  *
@@ -27,7 +27,7 @@
  *     - OD_STRUCTS_VERSION_* : documents this spec file, like protocol.h's
  *       OD_PROTOCOL_VERSION. A compatibility marker; never transmitted.
  *     - OD_CONFIG_VERSION / OD_CONFIG_MINOR_VERSION : the config-format
- *       revision (currently 1.7). OuterPacketHeader.version carries only
+ *       revision (currently 1.8). OuterPacketHeader.version carries only
  *       the major on the wire.
  *
  * --------------------------------------------------------------------------
@@ -66,9 +66,14 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.19)
+ *   Unreleased (since 2.20)
  *     - Add each payload-layout change here as it lands. On the next
  *       version bump, move these under "MAJOR.MINOR (YYYY-MM-DD)".
+ *
+ *   2.20 (2026-12-13)  -- qualified slideshow configuration
+ *     - MINOR, additive: config 1.8 adds 0xB6 board storage bindings and
+ *       0xB2 action effect 8 DISPLAY_STORE_SLOT without changing old records
+ *       or the config major. Source order is independent owner metadata.
  *
  *   2.19 (2026-12-13)  -- image storage, drive binding and actions
  *     - MINOR, additive: FlashSlotState MEMBER (0xF8) reserves the raw
@@ -608,8 +613,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       19u
-#define OD_STRUCTS_VERSION_STR         "2.19"
+#define OD_STRUCTS_VERSION_MINOR       20u
+#define OD_STRUCTS_VERSION_STR         "2.20"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -645,7 +650,7 @@
 /* Config-format revision 1.7. OuterPacketHeader.version carries only the
  * major byte. */
 #define OD_CONFIG_VERSION              1u   /* @doc "outer-packet major version byte" */
-#define OD_CONFIG_MINOR_VERSION        7u   /* @doc "config-format minor; backward-compatible additions" */
+#define OD_CONFIG_MINOR_VERSION        8u   /* @doc "config-format minor; backward-compatible additions" */
 
 /* CRC over the outer packet. CRC16-CCITT, poly 0x1021, init 0xFFFF, computed
  * over length+version+packets AS IF the 2-byte length field were 0x0000 (the
@@ -743,7 +748,8 @@ enum ConfigPacketType {
     OD_PKT_ACTION_TABLE   = 0xB2, /**< @doc "action_table (length-prefixed; SINGLETON -- at most one per config, and a client replaces it rather than appending a second): trigger -> effect sequences the device runs locally. Body = ActionEntryHead + ActionStep records; see the 0xB2 section." @since 1.6 */
     OD_PKT_DISPLAY_CONTROLLER = 0xB3, /**< @doc "display_controller (length-prefixed; per instance, first wins): selects a built-in controller driver (IT8951, MCU-timed parallel) instead of drive packets. v0 body 12 B: instance, version 0, class (0 command-driven, 1 IT8951, 2 parallel), flags (bit0 MIRRORED, bit1 GRAY16, bit2 TEMP_SENSOR), vcom_mv LE16 (0 keep stored), default_temp_c int8 (0x7F driver default), parallel_panel (1 Inkplate 5 V2, 2 Inkplate 10, 3 PaperS3), miso_pin, en_pin, ite_en_pin (0xFF none), reserved 0. A longer body is accepted; an unknown version or class is ignored." @since 2.6 */
     OD_PKT_DISPLAY_CANDIDATE  = 0xB4, /**< @doc "display_candidate (length-prefixed; one per display, first wins): the probe sequence that identifies the controller the display's alternate drive set is for, and the match rule over the bytes read. Body = DisplayCandidateHead + probe_seq + expect + mask; see the 0xB4-0xB5 section." @since 1.7 */
-    OD_PKT_DISPLAY_ALT        = 0xB5  /**< @doc "display_alt (length-prefixed; repeatable): one packet of a display's alternate drive set -- DisplayAltHead [instance][inner id] followed by the body of an ordinary 0xB1, 0xAE or 0xAF. See the 0xB4-0xB5 section." @since 1.7 */
+    OD_PKT_DISPLAY_ALT        = 0xB5, /**< @doc "display_alt (length-prefixed; repeatable): one packet of a display's alternate drive set -- DisplayAltHead [instance][inner id] followed by the body of an ordinary 0xB1, 0xAE or 0xAF. See the 0xB4-0xB5 section." @since 1.7 */
+    OD_PKT_STORE_BINDINGS      = 0xB6  /**< @doc "store_bindings (length-prefixed; singleton): additional board-approved endpoints, selected by stable store IDs. Body = StoreBindingsHead followed by its ID bytes." @since 1.8 */
 };
 
 /* ==========================================================================
@@ -2029,6 +2035,33 @@ struct DisplayAltHead {
 OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size");
 
 /* ==========================================================================
+ * 0xB6 STORE BINDINGS (length-prefixed range, SinglePacketHeaderEx)
+ * ==========================================================================
+ * A writer emits at most one packet, with packet number 0, after the complete
+ * baseline configuration. A reader ignores the packet number as usual.
+ * The body is StoreBindingsHead followed by count
+ * distinct ID bytes, each in 00..FE. IDs select board-approved descriptors;
+ * no pin, region or legacy source is assigned by the packet. Body length is
+ * exactly 2 + count. An omitted packet selects no additional endpoints.
+ * Reject duplicate packets, unsupported versions, invalid count or IDs and
+ * truncated or trailing data on a reader implementing bindings. The order
+ * of IDs here has no playback meaning. See opendisplay_protocol.h SECTION
+ * 14.2 for descriptor qualification, legacy behavior and reload semantics.
+ * ========================================================================== */
+
+#define OD_STORE_BINDINGS_VERSION        0u  /* @doc "board storage bindings body version" */
+#define OD_STORE_BINDINGS_MAX            2u  /* @doc "maximum additional endpoint IDs" */
+
+/** @struct StoreBindingsHead  @packet 0xB6  @since 1.8
+ *  @doc "Fixed header of the singleton board storage bindings packet.
+ *  Followed by exactly count stable board descriptor ID bytes." */
+struct StoreBindingsHead {
+    uint8_t version; /**< @doc "body version. Writers send 0." */
+    uint8_t count;   /**< @min 1 @max 2 @doc "number of additional board endpoint IDs following." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct StoreBindingsHead) == 2, "StoreBindingsHead wire size");
+
+/* ==========================================================================
  * 0xB2  ACTION TABLE  (length-prefixed range, SinglePacketHeaderEx)
  * ==========================================================================
  * Trigger -> ordered effects, run by the DEVICE with no host connected (flash
@@ -2108,9 +2141,11 @@ OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size")
  *     to a configured button, and a power-on or reset raises BOOT. On
  *     EFR32BG22 an EM4 wake is a reset and raises BOOT outside claim mode.
  *     A build that cannot raise WAKE counts it INACTIVE.
- * 11. NEXT, SHUFFLE and PREV use the device's one image store and are
- *     INACTIVE on a build without one. A step has no candidates while the
- *     store is unmounted. Check transfer, store transaction, raw panel
+ * 11. NEXT, SHUFFLE and PREV use the legacy store by default and are
+ *     INACTIVE on a build without an image store. On builds with ordered
+ *     sources, opendisplay_protocol.h SECTION 14 governs mode conversion
+ *     and qualified navigation. A step has no candidates from an unmounted
+ *     store. Check transfer, store transaction, raw panel
  *     ownership and display-busy gates before store access. An ordinary
  *     slot is PLAYABLE when CMD_FLASH_LIST (0x0048) would report it VALID.
  *     A candidate is an ordinary playable slot or a structurally complete
@@ -2142,8 +2177,10 @@ OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size")
  *     round intact.
  *
  *     A slot is QUEUED when accepted through NEXT, SHUFFLE, PREV,
- *     DISPLAY_SLOT or CMD_FLASH_DISPLAY. Queue acceptance commits one
- *     cursor and history transition. Only accepted SHUFFLE commits its
+ *     DISPLAY_SLOT or CMD_FLASH_DISPLAY. For qualified operations and
+ *     navigation scope, see opendisplay_protocol.h SECTION 14.
+ *     Queue acceptance ordinarily commits one cursor and history
+ *     transition. Only accepted SHUFFLE commits its
  *     tentative round. Without acceptance preserve cursor, history and
  *     round. A later service failure leaves that transition committed.
  *     Release backend access on every exit. TIMER resumes once through its
@@ -2154,11 +2191,15 @@ OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size")
  * 12. Slideshow state comprises the cursor, evidence of what is on glass,
  *     the shuffle round and PREV history. Starting a refresh clears glass
  *     evidence. Only successful completion of all passes for the current
- *     cursor records it again. Track validity separately from the tuple of
+ *     cursor records it again, except where opendisplay_protocol.h SECTION
+ *     14 specifies qualified glass evidence independently of the cursor.
+ *     Track validity separately from the tuple of
  *     slot, role, digest and mode fingerprint. Use D and K for named
  *     images and the slot digest and zero fingerprint for ordinary frames.
- *     A zero digest is valid. Clear glass evidence when the cursor changes,
- *     its slot is erased or overwritten, its structural identity changes,
+ *     A zero digest is valid. Clear glass evidence when the cursor changes
+ *     except where opendisplay_protocol.h SECTION 14 retains glass evidence.
+ *     Also clear it if its slot is erased or overwritten, its structural
+ *     identity changes,
  *     or the matching slot is unreadable, absent, invalid or has an unknown
  *     digest. Raw panel access and a probe that can reset
  *     the controller also invalidate display state as specified by their
@@ -2177,7 +2218,9 @@ OD_STATIC_ASSERT(sizeof(struct DisplayAltHead) == 2, "DisplayAltHead wire size")
  *     state. UNCLAIM preserves stored images, as specified by CMD_SEC_KEY.
  *     A config reload after its secret scrub resets the same state.
  *     Confirmed payload failure hints are separate from navigation and
- *     glass evidence. No wire field reports slideshow state.
+ *     glass evidence. SECTION 14 defines qualified source preferences,
+ *     mode transitions, store-scoped invalidation and slideshow status
+ *     when supported.
  * Implementation notes (Firmware_Unified efr32bg22-slc, the only executor):
  * temperature is the DIE sensor polled every 2 s with NO hysteresis, so a
  * reading dithering at a window edge fires repeatedly; and the inside/outside
@@ -2211,7 +2254,8 @@ enum ActionEffect {
     OD_ACTION_EFF_BUZZER       = 4, /**< @doc "play melody id arg0. INACTIVE on a board without a buzzer." */
     OD_ACTION_EFF_DISPLAY_NEXT = 5, /**< @doc "queue the next eligible image-store candidate after the cursor, wrapping. arg0 and arg1 are reserved: write 0; the device ignores them. INACTIVE on a build without an image store. See 0xB2 rules 11-12." @since 1.7 */
     OD_ACTION_EFF_DISPLAY_SHUFFLE = 6, /**< @doc "queue a random eligible image-store candidate SHUFFLE has not yet queued this round, excluding the slot known to be on the panel. Arguments and INACTIVE as DISPLAY_NEXT. See 0xB2 rule 11." @since 1.7 */
-    OD_ACTION_EFF_DISPLAY_PREV = 7 /**< @doc "step back: queue the slot queued before the current one, from the device's memory of recently queued slots. Draws nothing when no earlier slot is remembered. Arguments and INACTIVE as DISPLAY_NEXT. See 0xB2 rule 11." @since 1.7 */
+    OD_ACTION_EFF_DISPLAY_PREV = 7, /**< @doc "step back: queue the slot queued before the current one, from the device's memory of recently queued slots. Draws nothing when no earlier slot is remembered. Arguments and INACTIVE as DISPLAY_NEXT. See 0xB2 rule 11." @since 1.7 */
+    OD_ACTION_EFF_DISPLAY_STORE_SLOT = 8 /**< @doc "queue only slot arg1 in the stable store ID arg0. Use current adopted medium and bind the queued draw to its verified identity. See opendisplay_protocol.h SECTION 14.3." @since 1.8 */
 };
 
 /* Step ceiling per entry: entry_len is therefore at most 6 + 8*4 = 38 bytes. */

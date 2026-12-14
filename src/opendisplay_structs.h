@@ -21,7 +21,7 @@
  *
  *   OD_STRUCTS_VERSION  2.20  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
- *   LAST CHANGED        2026-12-13
+ *   LAST CHANGED        2026-12-14
  *
  *   The two version schemes carried here are DISTINCT (see §6 Q2 of the plan):
  *     - OD_STRUCTS_VERSION_* : documents this spec file, like protocol.h's
@@ -67,6 +67,9 @@
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
  *   Unreleased (since 2.20)
+ *     - Doc: use stored multi-pass playback and multi-pass image storage
+ *       in controller and slot descriptions. Named PRELOAD refers to the
+ *       command form that carries an explicit mode.
  *     - Add each payload-layout change here as it lands. On the next
  *       version bump, move these under "MAJOR.MINOR (YYYY-MM-DD)".
  *
@@ -1964,16 +1967,16 @@ OD_STATIC_ASSERT(sizeof(struct DisplayPanelHead) == 13, "DisplayPanelHead wire s
  *     duplicates the first wins, as for unwrapped drive packets.
  *  7. On a display driven by a built-in controller (display_controller,
  *     0xB3) 0xB4 and 0xB5 are ignored.
- *  8. CMD_CONFIG_READ returns the stored bytes. Named slot detail can report
- *     controller identification pending or failed, or a mode fingerprint
- *     bound to the selected drive set. Named PRELOAD can report an
- *     identification refusal. There is no host selection of the controller
- *     or standalone probe command. Hosts read host-facing mode metadata
- *     from unwrapped records.
+ *  8. CMD_CONFIG_READ returns the stored bytes. Slot detail for a multi-pass
+ *     image can report controller identification pending or failed, or a
+ *     mode fingerprint bound to the selected drive set. Named PRELOAD can
+ *     report an identification refusal. There is no host selection of the
+ *     controller or standalone probe command. Hosts read host-facing mode
+ *     metadata from unwrapped records.
  *  9. A load to drive the panel may bind and probe as specified above. A
- *     target with qualified named playback may also identify the controller
- *     in bounded deferred display service or in preparation for an eligible
- *     action pick. See opendisplay_protocol.h SECTION 12.5.
+ *     target with qualified stored multi-pass playback may also identify the
+ *     controller in bounded deferred display service or in preparation for
+ *     an eligible action pick. See opendisplay_protocol.h SECTION 12.5.
  *     Command handlers and metadata lookups perform no probe or panel
  *     power-up. An otherwise admissible named PRELOAD or explicit
  *     CMD_FLASH_DISPLAY refused solely for pending identification may
@@ -2149,9 +2152,10 @@ OD_STATIC_ASSERT(sizeof(struct StoreBindingsHead) == 2, "StoreBindingsHead wire 
  *     ownership and display-busy gates before store access. An ordinary
  *     slot is PLAYABLE when CMD_FLASH_LIST (0x0048) would report it VALID.
  *     A candidate is an ordinary playable slot or a structurally complete
- *     named head with a compatible or possible qualified drive set. Named
- *     selection also requires current binding, policy and per-image
- *     resources. A confirmed payload failure excludes a matching head.
+ *     multi-pass image head with a compatible or possible qualified drive
+ *     set. Selection for stored multi-pass playback also requires current
+ *     binding, policy and per-image resources. A confirmed payload failure
+ *     excludes a matching head.
  *     A step scans metadata without probing and may prepare only its
  *     tentative pick under opendisplay_protocol.h SECTION 12.5.
  *
@@ -2194,8 +2198,9 @@ OD_STATIC_ASSERT(sizeof(struct StoreBindingsHead) == 2, "StoreBindingsHead wire 
  *     cursor records it again, except where opendisplay_protocol.h SECTION
  *     14 specifies qualified glass evidence independently of the cursor.
  *     Track validity separately from the tuple of
- *     slot, role, digest and mode fingerprint. Use D and K for named
- *     images and the slot digest and zero fingerprint for ordinary frames.
+ *     slot, role, digest and mode fingerprint. Use D and K for stored
+ *     multi-pass images and the slot digest and zero fingerprint for
+ *     ordinary frames.
  *     A zero digest is valid. Clear glass evidence when the cursor changes
  *     except where opendisplay_protocol.h SECTION 14 retains glass evidence.
  *     Also clear it if its slot is erased or overwritten, its structural
@@ -2429,9 +2434,9 @@ OD_STATIC_ASSERT(sizeof(struct AuthProof) == 32, "AuthProof wire size");
  *  continuations. Unknown state bytes from ordinary slots are returned
  *  as stored. Hosts treat an unknown state as occupied and unavailable." */
 enum FlashSlotState {
-    OD_FLASH_SLOT_BAD     = 0x00, /**< @doc "Unusable ordinary slot, named head or card file, including an incomplete reservation or confirmed payload failure. Explicit host DISPLAY can recheck a structurally intact and compatible named head blocked only by a confirmed payload failure, subject to the usual queue checks." */
-    OD_FLASH_SLOT_MEMBER  = 0xF8, /**< @doc "Validated continuation of a complete raw named group. The slot is reserved by its head and cannot be allocated, displayed or separately erased. LIST reports digest zero." @since 2.19 */
-    OD_FLASH_SLOT_VALID   = 0xFC, /**< @doc "Structurally complete ordinary frame or compatible named head. Digest is the CRC-32 of its complete uncompressed payload. See the named-store eligibility rules in opendisplay_protocol.h SECTION 12." */
+    OD_FLASH_SLOT_BAD     = 0x00, /**< @doc "Unusable ordinary slot, multi-pass image head or card file, including an incomplete reservation or confirmed payload failure. Explicit host DISPLAY can recheck a structurally intact and compatible multi-pass image head blocked only by a confirmed payload failure, subject to the usual queue checks." */
+    OD_FLASH_SLOT_MEMBER  = 0xF8, /**< @doc "Validated continuation of a complete multi-pass image group in raw storage. The slot is reserved by its head and cannot be allocated, displayed or separately erased. LIST reports digest zero." @since 2.19 */
+    OD_FLASH_SLOT_VALID   = 0xFC, /**< @doc "Structurally complete ordinary frame or compatible multi-pass image head. Digest is the CRC-32 of its complete uncompressed payload. See the multi-pass image storage eligibility rules in opendisplay_protocol.h SECTION 12." */
     OD_FLASH_SLOT_WRITING = 0xFE, /**< @doc "an unfinished write or proven orphan continuation, reusable as free." */
     OD_FLASH_SLOT_FREE    = 0xFF  /**< @doc "erased / never written." */
 };

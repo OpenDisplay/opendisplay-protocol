@@ -61,8 +61,7 @@ SUBCOMMANDS = {
     "SLOT_LIST": (REF + "BB", REF + "BB"),
     "SLOT_DETAIL": (REF + "B", REF + "BBBBBBBBIIbb"),
     "ADOPT": (REF, REF),
-    "INITIALIZE_PREPARE": (REF, REF + "8s"),
-    "INITIALIZE_CONFIRM": (REF + "8s", REF),
+    "INITIALIZE": (REF + "B", REF),
     "WRITE_START": (REF + "BBII2s", REF + "B2s"),
     "DISPLAY": (REF + "BII", REF + "B"),
     "ERASE": (REF + "BBII", REF + "B"),
@@ -74,11 +73,11 @@ SUBCOMMANDS = {
 VARIABLE_REQUESTS = {"WRITE_START"}
 VARIABLE_REPLIES = {"LIST", "SLOT_LIST", "WRITE_START", "RESET_REPORT"}
 REFERENCE_REQUESTS = {
-    "SLOT_LIST", "SLOT_DETAIL", "ADOPT", "INITIALIZE_PREPARE",
-    "INITIALIZE_CONFIRM", "WRITE_START", "DISPLAY", "ERASE", "ERASE_ALL",
+    "SLOT_LIST", "SLOT_DETAIL", "ADOPT", "INITIALIZE",
+    "WRITE_START", "DISPLAY", "ERASE", "ERASE_ALL",
 }
 OWNER_ONLY = {
-    "ADOPT", "INITIALIZE_PREPARE", "INITIALIZE_CONFIRM", "WRITE_START",
+    "ADOPT", "INITIALIZE", "WRITE_START",
     "DISPLAY", "ERASE", "ERASE_ALL", "RESET_REPORT", "RESET_RETRY", "RETIRE",
 }
 IMAGE_OPERATIONS = {"WRITE_START", "DISPLAY", "ERASE", "ERASE_ALL"}
@@ -92,6 +91,8 @@ ERRORS = (
     "FORBIDDEN", "BUSY", "CONFLICT", "CAPACITY", "IO", "RECOVERY", "CONFIRMATION", "MTU",
 )
 ZERO_BINDING = bytes(8)
+INITIALIZABLE_STATES = (protocol.OD_STORE_STATE_BLANK, protocol.OD_STORE_STATE_FOREIGN,
+                        protocol.OD_STORE_STATE_INCOMPATIBLE)
 
 
 def split_fields(format_string, data, has_tail):
@@ -180,6 +181,8 @@ def decode_request(frame):
             require(fields[2] < 240, "reserved slot index")
         if name == "WRITE_START":
             validate_start(fields)
+        if name == "INITIALIZE":
+            require(fields[2] in INITIALIZABLE_STATES, "invalid expected state")
     except Rejection:
         raise
     except ValueError as error:
@@ -190,12 +193,10 @@ def decode_request(frame):
 def check_reply_body(name, request, fields):
     if name in REFERENCE_REQUESTS:
         require(fields[0] == request[0], "wrong store")
-        if name in ("ADOPT", "INITIALIZE_CONFIRM"):
+        if name in ("ADOPT", "INITIALIZE"):
             require(fields[1] not in (ZERO_BINDING, request[1]), "missing new binding")
         else:
             require(fields[1] == request[1], "wrong media binding")
-    if name == "INITIALIZE_PREPARE":
-        require(fields[2] != bytes(8), "empty preparation token")
     if name == "LIST":
         start, limit = request
         capabilities, cursor, count, ids = fields
@@ -290,14 +291,6 @@ def decode_reply(name, request, frame):
     return "ack", fields
 
 
-@dataclass(frozen=True)
-class Preparation:
-    session: int
-    reference: Tuple[int, bytes]
-    token: bytes
-    deadline: int
-
-
 @dataclass
 class Peer:
     owner: bool = True
@@ -309,11 +302,16 @@ class Peer:
     io_failure: bool = False
     can_persist: bool = True
     session: int = 1
-    now: int = 0
-    preparation: Optional[Preparation] = None
+    offer: Optional[Tuple[int, Tuple[int, bytes]]] = None
     recovery_confirmation: Optional[Tuple[int, str, int, int]] = None
-    same_initialization_bounds: bool = True
+    same_initialization_evidence: bool = True
     compatible_layout: bool = True
+    sd_store: bool = False
+    store_state: int = protocol.OD_STORE_STATE_BLANK
+    continuity_uncertain: bool = False
+    lock_continuity_lost: bool = False
+    new_recovery_under_lock: bool = False
+    invalidated: bool = False
     recovery_capabilities: int = (protocol.OD_STORE_CAP_RESET_REPORT | protocol.OD_STORE_CAP_RESET_RETRY
                                   | protocol.OD_STORE_CAP_RETIRE)
     proven_recovery_target: bool = True
@@ -335,13 +333,28 @@ class Peer:
     def reconnect(self, session, binding):
         self.session = session
         self.binding = binding
-        self.preparation = None
+        self.offer = None
         self.recovery_confirmation = None
 
-    def prepare(self, reference, token):
-        self.admit("INITIALIZE_PREPARE", reference)
-        self.preparation = Preparation(self.session, reference, token,
-                                       self.now + protocol.OD_STORE_CONFIRM_WINDOW_S)
+    def info(self, reference=None, initialize=False):
+        """Every gated INFO clears the offer; only an ACK with INITIALIZE set grants a new one.
+        A refused INFO is reference=None."""
+        self.offer = (self.session, reference) if reference is not None and initialize else None
+
+    def info_from_state(self, store_id):
+        """INFO sets INITIALIZE only for a reachable, unquarantined raw store in an
+        initializable state that is not a current adoption."""
+        initialize = (self.reachable and not self.quarantined and not self.sd_store
+                      and not self.compatible_layout and self.store_state in INITIALIZABLE_STATES)
+        self.info((store_id, self.binding), initialize)
+        return initialize
+
+    def sleep(self):
+        self.offer = None
+
+    def invalidate(self):
+        self.invalidated = True
+        raise Rejection("STALE")
 
     def request(self, frame):
         sub = frame[2] if len(frame) >= 3 else None
@@ -350,17 +363,16 @@ class Peer:
         try:
             name, fields = decode_request(frame)
         except Rejection:
-            if sub == subcode("INITIALIZE_CONFIRM"):
-                self.take_preparation()
+            if sub == subcode("INITIALIZE"):
+                self.take_offer()
             raise
         self.admit(name, fields)
 
-    def take_preparation(self):
-        if self.preparation is None or self.session != self.preparation.session:
+    def take_offer(self):
+        offer, self.offer = self.offer, None
+        if offer is None or offer[0] != self.session:
             return None
-        preparation = self.preparation
-        self.preparation = None
-        return preparation
+        return offer[1]
 
     def admit(self, name, fields):
         if name in OWNER_ONLY and not self.owner:
@@ -391,21 +403,30 @@ class Peer:
             raise Rejection("UNKNOWN_STORE")
         if name not in REFERENCE_REQUESTS:
             return
-        preparation = self.take_preparation() if name == "INITIALIZE_CONFIRM" else None
+        offer = self.take_offer() if name == "INITIALIZE" else None
         if not self.configured:
             raise Rejection("STALE")
-        if fields[1] != self.binding:
-            raise Rejection("STALE")
-        if name == "INITIALIZE_CONFIRM" and not self.same_initialization_bounds:
+        if fields[1] != self.binding or self.invalidated:
             raise Rejection("STALE")
         if self.quarantined:
             raise Rejection("RECOVERY")
         if not self.reachable:
+            if name == "INITIALIZE" and self.continuity_uncertain:
+                self.invalidate()
             raise Rejection("UNAVAILABLE")
         if name in IMAGE_OPERATIONS and not self.adopted:
             raise Rejection("FORBIDDEN")
-        if self.busy and name in IMAGE_OPERATIONS | {"ADOPT", "INITIALIZE_PREPARE", "INITIALIZE_CONFIRM"}:
+        if name == "INITIALIZE" and self.sd_store:
+            raise Rejection("UNSUPPORTED")
+        if self.busy and name in IMAGE_OPERATIONS | {"ADOPT", "INITIALIZE"}:
             raise Rejection("BUSY")
+        if name == "INITIALIZE":
+            if self.lock_continuity_lost:
+                self.invalidate()
+            if self.io_failure:
+                raise Rejection("IO")
+            if self.new_recovery_under_lock or not self.same_initialization_evidence:
+                self.invalidate()
         if name in ("SLOT_DETAIL", "WRITE_START", "DISPLAY", "ERASE") and fields[2] >= self.slot_count:
             raise Rejection("CONFLICT")
         if self.io_failure and name == "SLOT_LIST":
@@ -415,12 +436,15 @@ class Peer:
                 raise Rejection("CONFLICT")
             if not self.can_persist:
                 raise Rejection("CAPACITY")
-        if name in ("INITIALIZE_PREPARE", "INITIALIZE_CONFIRM") and self.compatible_layout:
-            raise Rejection("CONFLICT")
-        if name == "INITIALIZE_CONFIRM":
-            if (preparation is None or self.now >= preparation.deadline
-                    or (preparation.reference, preparation.token) != (fields[:2], fields[2])):
+        if name == "INITIALIZE":
+            if self.compatible_layout:
+                raise Rejection("CONFLICT")
+            if fields[2] != self.store_state:
+                raise Rejection("CONFLICT")
+            if offer != fields[:2]:
                 raise Rejection("CONFIRMATION")
+            if not self.can_persist:
+                raise Rejection("CAPACITY")
         if name == "ERASE":
             if self.slot_state in (0xF8, 0xFF) or fields[3:] != (self.slot_state, self.digest, self.group):
                 raise Rejection("CONFLICT")
@@ -464,7 +488,9 @@ PEER_CHANGES = {
     "not_sd_reservation": {"binding": packet("21 32 43 54 65 76 87 98"),
                            "matching_sd_reservation": False},
     "quarantined": {"quarantined": True},
-    "no_preparation": {"preparation": None, "compatible_layout": False},
+    "no_offer": {"offer": None, "compatible_layout": False},
+    "sd_initialize": {"sd_store": True, "compatible_layout": False},
+    "changed_format_sector": {"same_initialization_evidence": False, "compatible_layout": False},
     "compatible_layout": {"compatible_layout": True},
     "no_recovery_operations": {"recovery_capabilities": 0},
     "display_identification_pending": {"display_availability": 5},
@@ -569,6 +595,7 @@ class TestStoreVectors(unittest.TestCase):
             cases.extend((name, {limit_field: limit}) for limit in (0, 33))
         for name in ("reset_retry", "retire"):
             cases.extend(((name, {0: 0}), (name, {1: 0xFFFF})))
+        cases.extend(("initialize", {2: state}) for state in (0, 4, 5, 6, 7, 0xFF))
         cases.extend((
             ("reset_report", {0: 0xFFFF}),
             ("write_direct", {3: 3}),
@@ -694,76 +721,134 @@ class TestStoreVectors(unittest.TestCase):
             refreshed.admit(name, fields)
         self.assertEqual(rejection.exception.code, error_code("STALE"))
 
-    def test_initialization_confirmation_is_bound_and_consumed(self):
-        prepare = self.vectors["exchanges"]["initialize_prepare"]
-        prepare_name, reference = decode_request(packet(prepare["request"]))
-        _, prepared = decode_reply(prepare_name, reference, packet(prepare["reply"]))
-        confirm = self.vectors["exchanges"]["initialize_confirm"]
-        name, fields = decode_request(packet(confirm["request"]))
-        self.assertEqual(prepared, fields)
+    def test_initialization_offer_is_bound_and_consumed(self):
+        case = self.vectors["exchanges"]["initialize"]
+        name, fields = decode_request(packet(case["request"]))
+        blank = self.vectors["exchanges"]["blank_info"]
+        info_name, info_request = decode_request(packet(blank["request"]))
+        _, blank_info = decode_reply(info_name, info_request, packet(blank["reply"]))
+        self.assertEqual(blank_info[3], protocol.OD_STORE_STATE_BLANK)
+        self.assertTrue(blank_info[4] & protocol.OD_STORE_FLAG_INITIALIZE)
+        self.assertFalse(blank_info[4] & protocol.OD_STORE_FLAG_ADOPTED)
+        reference = (blank_info[0], blank_info[-1])
+        self.assertEqual(fields, (*reference, blank_info[3]))
         vectors = self.vectors["initialization_refusals"]
-        for reason, changes in (
-            ("expired", {"now": protocol.OD_STORE_CONFIRM_WINDOW_S + 1}),
-            ("different_session", {}),
-            ("changed_medium", {"binding": packet("88 77 66 55 44 33 22 11")}),
-            ("changed_bounds", {"same_initialization_bounds": False,
-                                "now": protocol.OD_STORE_CONFIRM_WINDOW_S + 1}),
-            ("wrong_token", {}),
-            ("zero_token", {}),
+
+        def offered(**changes):
+            peer = Peer(**{"compatible_layout": False, "adopted": False, **changes})
+            peer.info(reference, bool(blank_info[4] & protocol.OD_STORE_FLAG_INITIALIZE))
+            return peer
+
+        def refused(peer, attempt, key):
+            with self.assertRaises(Rejection) as rejection:
+                peer.admit(name, attempt)
+            self.assertEqual(packet(vectors[key]), nack_frame(rejection.exception.code, subcode(name)))
+            self.assertIsNone(peer.offer)
+
+        wrong_state = (*reference, protocol.OD_STORE_STATE_FOREIGN)
+        changed_binding = packet("88 77 66 55 44 33 22 11")
+        restore = {"busy": False, "io_failure": False, "can_persist": True, "reachable": True,
+                   "quarantined": False, "same_initialization_evidence": True,
+                   "lock_continuity_lost": False, "new_recovery_under_lock": False,
+                   "continuity_uncertain": False}
+        for reason, changes, attempt, retry in (
+            ("changed_medium", {"binding": changed_binding}, fields, "replay_stale"),
+            ("known_stale_while_busy", {"binding": changed_binding, "busy": True}, fields, "replay_stale"),
+            ("known_recovery", {"quarantined": True}, fields, "replay"),
+            ("unavailable_continuity_proven", {"reachable": False}, fields, "replay"),
+            ("unavailable_continuity_uncertain", {"reachable": False, "continuity_uncertain": True},
+             fields, "replay_stale"),
+            ("busy", {"busy": True}, fields, "replay"),
+            ("lock_stale_while_busy", {"busy": True, "same_initialization_evidence": False},
+             fields, "replay"),
+            ("read_failure_continuity_proven", {"io_failure": True}, fields, "replay"),
+            ("read_failure_continuity_lost", {"io_failure": True, "lock_continuity_lost": True},
+             fields, "replay_stale"),
+            ("changed_format_sector", {"same_initialization_evidence": False}, fields, "replay_stale"),
+            ("new_recovery_evidence", {"new_recovery_under_lock": True}, fields, "replay_stale"),
+            ("wrong_expected_state", {}, wrong_state, "replay"),
+            ("capacity", {"can_persist": False}, fields, "replay"),
         ):
             with self.subTest(reason=reason):
-                peer = Peer(compatible_layout=False, adopted=False)
-                peer.prepare(reference, prepared[2])
-                peer = replace(peer, **changes)
-                attempt = fields
-                if reason == "different_session":
-                    peer.reconnect(2, packet("A1 22 33 44 55 66 77 88"))
-                    self.assertIsNone(peer.preparation)
-                    attempt = (reference[0], peer.binding, prepared[2])
-                if reason == "wrong_token":
-                    attempt = (*reference, packet("0D 1C 2B 3A 49 58 67 75"))
-                if reason == "zero_token":
-                    attempt = (*reference, bytes(protocol.OD_STORE_TOKEN_SIZE))
-                with self.assertRaises(Rejection) as rejection:
-                    peer.admit(name, attempt)
-                self.assertEqual(packet(vectors[reason]),
-                                 nack_frame(rejection.exception.code, subcode(name)))
-                self.assertIsNone(peer.preparation)
-                if reason in ("changed_bounds", "wrong_token", "zero_token"):
-                    with self.assertRaises(Rejection) as replay:
-                        replace(peer, same_initialization_bounds=True, now=0).admit(name, fields)
-                    self.assertEqual(packet(vectors["replay"]),
-                                     nack_frame(replay.exception.code, subcode(name)))
+                peer = offered(**changes)
+                refused(peer, attempt, reason)
+                # R stays current only where the rule says so; the offer never survives.
+                restored = replace(peer, **restore)
+                refused(restored, fields, retry)
 
-        peer = Peer(compatible_layout=False, adopted=True)
-        peer.prepare(reference, prepared[2])
-        malformed = packet(confirm["request"])[:-1]
+        with self.subTest(reason="different_session"):
+            peer = offered()
+            peer.reconnect(2, packet("A1 22 33 44 55 66 77 88"))
+            refused(peer, (reference[0], peer.binding, fields[2]), "different_session")
+        with self.subTest(reason="sleep"):
+            peer = offered()
+            peer.sleep()
+            refused(peer, fields, "sleep")
+        with self.subTest(reason="offer_replaced"):
+            peer = offered()
+            peer.info((2, packet("21 32 43 54 65 76 87 98")), True)
+            refused(peer, fields, "offer_replaced")
+        with self.subTest(reason="not_offered"):
+            peer = offered()
+            peer.info(reference, False)
+            refused(peer, fields, "not_offered")
+        with self.subTest(reason="info_refused"):
+            peer = offered()
+            peer.info()
+            refused(peer, fields, "info_refused")
+        with self.subTest(reason="current_adoption"):
+            peer = Peer(compatible_layout=True, adopted=True)
+            self.assertFalse(peer.info_from_state(reference[0]))
+            self.assertIsNone(peer.offer)
+            self.assertTrue(offered().info_from_state(reference[0]))
+            # The adoption rule alone refuses, even with a matching state byte and offer.
+            peer.offer = (peer.session, reference)
+            refused(peer, fields, "current_adoption")
+
+        peer = offered()
+        malformed = packet(case["request"])[:-1]
         without_owner = replace(peer, owner=False)
         with self.assertRaises(Rejection) as rejected:
             without_owner.request(malformed)
         self.assertEqual(packet(vectors["auth_before_shape"]),
                          nack_frame(rejected.exception.code, subcode(name)))
-        self.assertIsNotNone(without_owner.preparation)
+        self.assertIsNotNone(without_owner.offer)
         with self.assertRaises(Rejection) as rejected:
             peer.request(malformed)
         self.assertEqual(packet(vectors["malformed"]), nack_frame(rejected.exception.code, subcode(name)))
-        self.assertIsNone(peer.preparation)
+        self.assertIsNone(peer.offer)
         with self.assertRaises(Rejection) as replay:
-            peer.request(packet(confirm["request"]))
+            peer.request(packet(case["request"]))
         self.assertEqual(packet(vectors["replay"]), nack_frame(replay.exception.code, subcode(name)))
 
-        peer.prepare(reference, prepared[2])
-        peer.request(packet(confirm["request"]))
-        _, (store_id, new_binding) = decode_reply(name, fields, packet(confirm["reply"]))
+        peer.info(reference, True)
+        peer.request(packet(case["request"]))
+        self.assertIsNone(peer.offer)
+        _, (store_id, new_binding) = decode_reply(name, fields, packet(case["reply"]))
         initialized = self.vectors["exchanges"]["initialized_info"]
         info_name, info_request = decode_request(packet(initialized["request"]))
         _, info = decode_reply(info_name, info_request, packet(initialized["reply"]))
         self.assertEqual((info[0], info[-1]), (store_id, new_binding))
         self.assertEqual(info[3], protocol.OD_STORE_STATE_AVAILABLE)
         self.assertTrue(info[4] & protocol.OD_STORE_FLAG_ADOPTED)
-        with self.assertRaises(Rejection) as replay:
-            peer.admit(name, fields)
-        self.assertEqual(packet(vectors["replay"]), nack_frame(replay.exception.code, subcode(name)))
+        self.assertFalse(info[4] & protocol.OD_STORE_FLAG_INITIALIZE)
+        peer = replace(peer, binding=new_binding, adopted=True, compatible_layout=True,
+                       store_state=info[3])
+        peer.info((store_id, new_binding), bool(info[4] & protocol.OD_STORE_FLAG_INITIALIZE))
+        refused(peer, fields, "old_reference_after_success")
+
+    def test_old_two_step_initialize_frames_are_refused(self):
+        for key in ("initialize_nine_byte_body", "reserved_07_seventeen_byte_body"):
+            with self.subTest(key=key):
+                case = self.vectors["refusal_exchanges"][key]
+                request = packet(case["request"])
+                peer = Peer(compatible_layout=False, adopted=False)
+                peer.info((request[3], request[4:12]), True)
+                with self.assertRaises(Rejection) as rejection:
+                    peer.request(request)
+                self.assertEqual(packet(case["reply"]), nack_frame(rejection.exception.code, request[2]))
+                if request[2] == subcode("INITIALIZE"):
+                    self.assertIsNone(peer.offer)
 
     def test_recovery_confirmation_cannot_be_reused_or_redirected(self):
         case = self.vectors["exchanges"]["reset_retry"]

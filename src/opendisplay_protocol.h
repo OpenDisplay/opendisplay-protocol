@@ -61,6 +61,15 @@
  *     - Doc: use multi-pass image storage and stored multi-pass playback
  *       for the extension. Named modes and arms still refer to explicit
  *       mode selection and the PRELOAD form carrying that mode.
+ *     - CHANGED (unreleased 2.14 extension): STORE INITIALIZE (0x06) is one
+ *       owner request [R][expected_state] -> [new R] that consumes an
+ *       initialization offer from INFO. It replaces the two-step exchange
+ *       of a 9-byte 0x06 body answered with 17 bytes, then a 17-byte 0x07
+ *       body answered with a new R inside 30 seconds; 0x07 is reserved.
+ *       Every R offered for INITIALIZE now covers the inspected format
+ *       sector.
+ *     - Doc: INFO BLANK is the SECTION 12.3 erased format sector proof, not
+ *       a whole-region read.
  *     - Add each further wire-spec change here as it lands. On the next version
  *       bump, move these under a new "MAJOR.MINOR (YYYY-MM-DD)" heading.
  *
@@ -2827,7 +2836,7 @@
 #define OD_ERR_STORE_CAPACITY           0x09u /* insufficient image or device record capacity */
 #define OD_ERR_STORE_IO                 0x0Au /* I/O, verification or persistence failed */
 #define OD_ERR_STORE_RECOVERY           0x0Bu /* recovery evidence bars requested access */
-#define OD_ERR_STORE_CONFIRMATION       0x0Cu /* token or physical confirmation absent/invalid */
+#define OD_ERR_STORE_CONFIRMATION       0x0Cu /* initialization offer or physical confirmation absent/invalid */
 #define OD_ERR_STORE_MTU                0x0Du /* request or required reply cannot fit */
 
 /* ==========================================================================
@@ -3960,8 +3969,7 @@
  *                 -> [R][start:1][count:1][records:count*6]
  * SLOT_DETAIL       [R][slot:1] -> [R][detail:18]
  * ADOPT             [R] -> [new R]
- * INITIALIZE_PREPARE [R] -> [R][token:8]
- * INITIALIZE_CONFIRM [R][token:8] -> [new R]
+ * INITIALIZE        [R][expected_state:1] -> [new R]
  * WRITE_START       [R][slot:1][guard:1][old_D:4][old_K:4]
  *                    [start_cmd:2 BE][start_body]
  *                 -> [R][slot:1][start_cmd:2 BE][start_ack_body]
@@ -3992,7 +4000,8 @@
  * region_bytes and erase_bytes describe the verified raw stride, image
  * region and erase granularity, respectively. All unavailable or
  * inapplicable values are zero, including raw geometry on SD. ABSENT
- * means a missing medium, BLANK a proven erased raw region, FOREIGN an
+ * means a missing medium, BLANK a raw format sector proven erased under
+ * SECTION 12.3 (other image sectors are not read), FOREIGN an
  * unrecognized format, INCOMPATIBLE a recognized layout incompatible with
  * current requirements, and UNKNOWN insufficient read-only evidence.
  * AVAILABLE is a usable adopted store; READ_ONLY is readable with no
@@ -4056,7 +4065,7 @@
  * sealed SEC2 BLE owner session outside claim mode. If the generic gates
  * admit the frame
  * but owner authorization fails, return FORBIDDEN before examining its
- * body or querying media, report or token state. Advertise only operations
+ * body or querying media, report or offer state. Advertise only operations
  * for which these rules can be met.
  *
  * SECTION 14.1 gives the slideshow subcommands' admission rules.
@@ -4127,43 +4136,84 @@
  *
  * INITIALIZE is only for a board-approved raw image region with proven
  * media identity, current physical bounds, verified non-overlap and
- * independent stable reads of the relevant format sector. A compatible
- * existing layout gives CONFLICT on PREPARE. An incompatible previously
- * adopted layout can be initialized after proving the current bounds,
- * identity and eligibility under SECTION 12. Reserve space for the
- * incarnation and recovery records before starting. PREPARE writes no data. It
- * binds a fresh, opaque, nonzero token to the owner session, R, precise
- * media and layout evidence and recovery state, for up to 30 seconds.
- * Replacing preparation, sleep, session end, config change or invalidation
- * cancels the token. Before the host sends CONFIRM, it MUST identify the
- * specific device, location, observed state and destructive effect to the
- * human owner and obtain explicit consent. The host tells the owner when
- * earlier matching configuration or firmware could recover existing images
- * before offering initialization of an incompatible layout.
+ * independent stable reads of the relevant format sector. SD stays
+ * ADOPT-only. Never offer or admit INITIALIZE for a current adoption: an
+ * AVAILABLE store or an adopted, compatible READ_ONLY layout. An
+ * incompatible previously adopted layout can be initialized after proving
+ * the current bounds, identity and eligibility under SECTION 12, retiring
+ * its earlier incarnation.
  *
- * Once the owner's session is authenticated and INITIALIZE_CONFIRM is
- * recognized, consume that session's pending preparation before checking
- * its body. The same attempt may validate the consumed preparation.
- * A malformed body, wrong token, changed reference or other refusal
- * still consumes it. Re-prove the reference under exclusive ownership.
- * Changed bounds or inability to re-prove the bound range invalidate R
- * and give STALE before checking the token. For a still-current R, check
- * the token against the consumed preparation's evidence, session and
- * deadline. An absent preparation or an expired, zero or otherwise
- * invalid token gives CONFIRMATION. Require stable reads,
- * non-overlapping bounds, proven physical identity
- * and no pending reset or ambiguous recovery. A journal or cached
- * address supplies no erase authority.
+ * Every R that INFO issues with INITIALIZE set is an evidence binding,
+ * also when an older adoption record exists for the location. It stands
+ * for the inspected format sector, recovery state, config, medium, bounds,
+ * non-overlap and layout. The device keeps that evidence; INFO carries no
+ * digest. Any change in it issues a new binding, even when the state
+ * stays the same.
+ *
+ * Each session holds at most one initialization offer. Every INFO
+ * request that passes the generic gates clears it, whatever its store or
+ * outcome, including a NACK. An INFO ACK with INITIALIZE set then grants
+ * a new offer for its R. Sleep, session end, config change and
+ * invalidation of R also clear it. Other subcommands leave it unchanged.
+ * Before the host sends INITIALIZE, it MUST identify the specific device,
+ * location, observed state and destructive effect to the human owner and
+ * obtain explicit consent. The host tells the owner when earlier matching
+ * configuration or firmware could recover existing images before offering
+ * initialization of an incompatible layout. The device enforces no
+ * consent window; a host may expire its own prompt. If the session has
+ * read INFO for another store since, re-read INFO and send only when R
+ * and state match what the owner saw. Never retry INITIALIZE
+ * automatically.
+ *
+ * The body is exactly R and expected_state, the INFO state the owner saw:
+ * BLANK, FOREIGN or INCOMPATIBLE. Any other length or state value is
+ * MALFORMED, so a nine-byte body is refused. 0x07 is reserved and gives
+ * UNSUPPORTED. A generic gate refusal or FORBIDDEN leaves the offer in
+ * place. Once owner authorization passes and the subcommand is recognized
+ * as INITIALIZE, consume the session's offer before checking the body.
+ * The same attempt may use the consumed offer. Every refusal of that
+ * attempt, MALFORMED included, leaves no offer; another attempt needs a
+ * fresh INFO and consent.
+ *
+ * Take the first applicable refusal in this order. Steps 1 to 3 use
+ * coherent known state and run before ownership is taken.
+ *   1. MALFORMED, then STALE for a reference already known stale, under
+ *      13.2 steps 1 and 2. As for every store subcommand this precedes
+ *      BUSY; only STALE found by the locked re-proof in step 5 ranks
+ *      after BUSY.
+ *   2. Known recovery evidence, a pending reset or ambiguous recovery
+ *      gives RECOVERY. A temporarily unavailable medium whose continuity
+ *      is still proven gives UNAVAILABLE and leaves R current. If
+ *      unavailability leaves continuity uncertain, invalidate R and give
+ *      STALE.
+ *   3. A store outside a board-approved raw region, including any SD
+ *      store, gives UNSUPPORTED.
+ *   4. BUSY if incompatible work holds the store.
+ *   5. Under exclusive ownership repeat independent stable reads of the
+ *      format sector and re-prove media identity, bounds, non-overlap,
+ *      config and recovery state. A failed read gives IO and leaves R
+ *      current only while continuity is independently proven. A failed
+ *      read or unavailable medium that prevents proving continuity, or any
+ *      difference from what R stands for, including newly found recovery
+ *      evidence or a pending reset, or failed identity, bounds or
+ *      non-overlap proof, invalidates R and gives STALE.
+ *   6. A current adoption, or a current state other than expected_state,
+ *      gives CONFLICT.
+ *   7. An absent offer, or one for another R, gives CONFIRMATION.
+ *   8. CAPACITY if the incarnation and recovery records cannot be
+ *      reserved, then MTU if the reply cannot fit.
+ * Recheck the live owner session immediately before the first write. A
+ * journal or cached address supplies no erase authority.
  *
  * On admission perform SECTION 12's durable CLEARING and PUBLISHING
- * sequence, verify empty layout and commit the new adopted incarnation
- * before reporting success. ACK uses the same ID with a new binding.
- * INFO then reports AVAILABLE and ADOPTED for that layout. Finish
- * locally after disconnect only while ownership and identity are certain;
- * a failed or lost reply can leave an incomplete operation. After a cut,
- * re-evaluate read-only under SECTION 12. Any further erase requires
- * fresh admission and consent. Keep provisioning metadata outside existing
- * slot regions.
+ * sequence in the reserved space, verify the empty layout and commit the
+ * new adopted incarnation with a fresh initialization nonce before
+ * reporting success. ACK uses the same ID with a new binding. INFO then
+ * reports AVAILABLE and ADOPTED for that layout. Finish locally after
+ * disconnect only while ownership and identity are certain; a failed or
+ * lost reply can leave an incomplete operation. After a cut, re-evaluate
+ * read-only under SECTION 12. Any further erase requires fresh admission
+ * and consent. Keep provisioning metadata outside existing slot regions.
  *
  * 13.3 QUALIFIED IMAGE OPERATIONS
  *
@@ -4341,8 +4391,8 @@
 #define OD_STORE_SLOT_LIST              0x03u
 #define OD_STORE_SLOT_DETAIL            0x04u
 #define OD_STORE_ADOPT                  0x05u
-#define OD_STORE_INITIALIZE_PREPARE     0x06u
-#define OD_STORE_INITIALIZE_CONFIRM     0x07u
+#define OD_STORE_INITIALIZE             0x06u
+/* 0x07 reserved. */
 #define OD_STORE_WRITE_START            0x08u
 #define OD_STORE_DISPLAY                0x09u
 #define OD_STORE_ERASE                  0x0Au
@@ -4355,11 +4405,10 @@
 
 #define OD_STORE_REF_SIZE               9u
 #define OD_STORE_BINDING_SIZE           8u
-#define OD_STORE_TOKEN_SIZE             8u
 #define OD_STORE_PAGE_MAX               32u
 #define OD_STORE_LIST_END               0xFFu
 #define OD_STORE_REPORT_END             0xFFFFu
-#define OD_STORE_CONFIRM_WINDOW_S       30u
+#define OD_STORE_CONFIRM_WINDOW_S       30u   /* RESET_RETRY / RETIRE local confirmation age */
 
 /* LIST capability bits. Other bits reserved, send zero. */
 #define OD_STORE_CAP_RESET_REPORT       0x0001u

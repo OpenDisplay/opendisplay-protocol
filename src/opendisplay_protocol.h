@@ -58,6 +58,23 @@
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
  *   Unreleased (since 2.15)
+ *     - CHANGED (unreleased 2.14 extension): ownership lives on the medium.
+ *       The 2.14 store extension has not been released; its wire shapes
+ *       may still change until it is, without a version bump, and
+ *       READ_IDENT does not distinguish its revisions. ADOPT and INITIALIZE
+ *       write a 64-byte ownership mark (13.5) in pages 1-15 of a raw
+ *       store's format sector or in /OD/OWNER.ODM on a card; a store is
+ *       adopted only while its mark names this device, medium and layout.
+ *       INITIALIZE takes [R][expected_state][options], exactly 11 bytes;
+ *       options bit 0 erases and verifies the whole image region. STORE
+ *       state 0x06, subcommands 0x0C-0x0E, LIST capability bits
+ *       0x0001-0x0004 and error code 0x0B are reserved and no longer sent;
+ *       the reset outcome values and the 30-second reset confirmation
+ *       window are withdrawn. Stores exposed through
+ *       SECTION 13 keep no SECTION 12.3 recovery record. Factory reset
+ *       keeps no store inventory or report: it erases each fixed format
+ *       sector first, then the image region, resumes at boot up to three
+ *       times and always finishes.
  *     - Doc: use multi-pass image storage and stored multi-pass playback
  *       for the extension. Named modes and arms still refer to explicit
  *       mode selection and the PRELOAD form carrying that mode.
@@ -2829,14 +2846,14 @@
 #define OD_ERR_STORE_UNSUPPORTED        0x02u /* unknown subcommand or unsupported option */
 #define OD_ERR_STORE_UNKNOWN_STORE      0x03u /* unknown configured ID */
 #define OD_ERR_STORE_UNAVAILABLE        0x04u /* medium or operation temporarily unavailable */
-#define OD_ERR_STORE_STALE              0x05u /* reference or report epoch expired or changed */
+#define OD_ERR_STORE_STALE              0x05u /* reference expired or changed */
 #define OD_ERR_STORE_FORBIDDEN          0x06u /* no authorized owner or policy refusal */
 #define OD_ERR_STORE_BUSY               0x07u /* conflicting ownership or work */
 #define OD_ERR_STORE_CONFLICT           0x08u /* destination state or guard mismatch */
-#define OD_ERR_STORE_CAPACITY           0x09u /* insufficient image or device record capacity */
+#define OD_ERR_STORE_CAPACITY           0x09u /* insufficient image or ownership mark capacity */
 #define OD_ERR_STORE_IO                 0x0Au /* I/O, verification or persistence failed */
-#define OD_ERR_STORE_RECOVERY           0x0Bu /* recovery evidence bars requested access */
-#define OD_ERR_STORE_CONFIRMATION       0x0Cu /* initialization offer or physical confirmation absent/invalid */
+/* 0x0B reserved. */
+#define OD_ERR_STORE_CONFIRMATION       0x0Cu /* initialization offer absent or invalid */
 #define OD_ERR_STORE_MTU                0x0Du /* request or required reply cannot fit */
 
 /* ==========================================================================
@@ -3517,8 +3534,11 @@
  *
  * For raw storage prove medium and bounds and resolve pending recovery before
  * authorizing a new format. Read the entire superblock sector twice
- * independently, uncached. Require matching 32-byte prefixes and erased FF in
- * both remainders. A recognized prefix has IDIS at 0, version 1 or 2 at 4,
+ * independently, uncached. Require matching 32-byte prefixes, erased FF in
+ * bytes 32-255 of both reads and identical bytes 256-4095. Those are the
+ * ownership mark pages of 13.5; they never affect format recognition. A
+ * fully erased sector is erased in all 4096 bytes. A recognized prefix
+ * has IDIS at 0, version 1 or 2 at 4,
  * nonzero count at 5 (at most 32 for v1 and 240 for v2), zero at 6-7 and
  * 16-31, nonzero sector-aligned stride:u32le at 8 and geometry hash (v1) or
  * base identity CRC B_s (v2) at 12. Check count against the selected usable
@@ -3632,6 +3652,11 @@
  *
  * Raw format and factory reset
  *
+ * A raw store exposed through SECTION 13 keeps no recovery record, key
+ * or RESET record, so nothing below can block it: it formats with the
+ * recordless sequence below, is evaluated from its bytes after a cut, and
+ * 13.4 governs its factory reset. Legacy commands follow the same rules.
+ *
  * Resolve the selected physical store before mount or reset. Preserve
  * selection of the lowest enabled AUTO instance with identical duplicates
  * accepted and conflicting records at that instance unavailable. Use a durable
@@ -3661,8 +3686,9 @@
  *
  * For an authorized raw format, verify media, config and old bytes under one
  * exclusive hold. Persist and verify CLEARING, erase and verify the entire old
- * superblock sector, erase and verify the new header sectors, then persist and
- * verify PUBLISHING. Publish the new 32-byte prefix once and verify it. Clear
+ * superblock sector, which also removes every ownership mark (13.5), erase
+ * and verify the new header sectors, then persist and verify PUBLISHING.
+ * Publish the new 32-byte prefix once and verify it. Clear
  * and confirm the record durably before mount. Failed steps leave the store
  * offline. Never program a torn page in place.
  *
@@ -3682,8 +3708,8 @@
  * be damaged. Neither history authorizes resuming old erases. Resolve
  * outstanding recovery before rollback.
  *
- * SECTION 13 governs inventory and recovery evidence on qualified-store
- * builds. On the legacy reset path, use independently proven current
+ * SECTION 13.4 governs factory reset on qualified-store builds. On the
+ * legacy reset path, use independently proven current
  * selection, never a saved
  * record's address. A newly authorized physical reset can replace even a
  * foreign record with RESET. This discards the absent part's recovery
@@ -3703,7 +3729,8 @@
  *
  * 12.4 CARD STORE
  *
- * Keep /OD/NNN.ODF, FAT rules and ordinary ODF1 byte-compatible. One
+ * Keep /OD/NNN.ODF, FAT rules and ordinary ODF1 byte-compatible. A
+ * qualified card also holds the ownership mark /OD/OWNER.ODM (13.5). One
  * multi-pass image file occupies one addressable index. A qualified card
  * backend recognizes the OD_ODF2_HEADER_SIZE-byte headers below, followed by
  * T bytes of contiguous passes. The magics are OD_ODF2_MAGIC and OD_ODP2_MAGIC.
@@ -3754,10 +3781,12 @@
  *
  * Marked START and cleanup after a failed STORE_ONLY transfer never remove
  * a pathname. Explicit ERASE and ERASE_ALL remove the corresponding
- * managed files on the verified current card. Factory reset removes every
- * /OD/NNN.ODF, then /OD if empty.
+ * image files on the verified current card and keep /OD/OWNER.ODM.
+ * Factory reset removes every /OD/NNN.ODF and the mark, then /OD if
+ * empty, in the 13.4 order.
  * A config commit or unclaim does not remove card files. An absent card
- * keeps its files through factory reset. The device never formats a card
+ * keeps its files and mark through factory reset. The device never
+ * formats a card
  * or changes unmanaged files. An old reader sees ODF2 as BAD and an old
  * writer can delete ODF2 or ODP2 during ordinary replacement. Save
  * multi-pass image files before downgrade.
@@ -3969,18 +3998,13 @@
  *                 -> [R][start:1][count:1][records:count*6]
  * SLOT_DETAIL       [R][slot:1] -> [R][detail:18]
  * ADOPT             [R] -> [new R]
- * INITIALIZE        [R][expected_state:1] -> [new R]
+ * INITIALIZE        [R][expected_state:1][options:1] -> [new R]
  * WRITE_START       [R][slot:1][guard:1][old_D:4][old_K:4]
  *                    [start_cmd:2 BE][start_body]
  *                 -> [R][slot:1][start_cmd:2 BE][start_ack_body]
  * DISPLAY           [R][slot:1][D:4][K:4] -> [R][slot:1]
  * ERASE             [R][slot:1][state:1][D:4][K:4] -> [R][slot:1]
  * ERASE_ALL         [R] -> [R]
- * RESET_REPORT      [start:2][limit:1]
- *                 -> [report_epoch:8][flags:1][next:2][count:1]
- *                    [records:count*3]
- * RESET_RETRY       [report_epoch:8][entry:2] -> [report_epoch:8][entry:2]
- * RETIRE            [report_epoch:8][entry:2] -> [report_epoch:8][entry:2]
  *
  * LIST describes the IDs configured at the time of that page, including
  * unavailable locations. Start at zero. List IDs >= start in strictly
@@ -3992,7 +4016,7 @@
  * INFO reports only evaluated, read-only evidence. Never invoke a mount
  * path that can write, initialize, recover by writing, or offer an absent
  * location's operation on another store. Backend and location describe the
- * configured endpoint even when absent. INFO and RESET_REPORT use the
+ * configured endpoint even when absent. INFO uses the
  * OD_STORE_BACKEND_* values. The backend byte in legacy 0x0047 uses
  * OD_FLASH_BACKEND_SD_CARD. LEGACY marks the single source
  * currently selected by the legacy contract, even if unavailable.
@@ -4005,23 +4029,30 @@
  * unrecognized format, INCOMPATIBLE a recognized layout incompatible with
  * current requirements, and UNKNOWN insufficient read-only evidence.
  * AVAILABLE is a usable adopted store; READ_ONLY is readable with no
- * qualified media writes, including a compatible unadopted store. Legacy
- * operation availability follows the legacy contract. QUARANTINED blocks
- * image access pending recovery. No geometry field is an absolute address.
+ * qualified media writes, including a compatible unadopted store.
+ * A raw store's state comes from two independent stable reads of its
+ * format sector under SECTION 12.3. All 4096 bytes FF is BLANK. IDIS at
+ * offset 0 with a damaged prefix (version FF, a field outside 12.3's
+ * rules or a non-FF byte in 32-255) or an unsupported version is
+ * INCOMPATIBLE. Anything else without IDIS at offset 0 is FOREIGN,
+ * including an all-FF 32-byte prefix followed by any non-FF byte.
+ * Mark page content decides adoption only, never these states, but both
+ * reads must agree on it. Failed or disagreeing reads give UNKNOWN. Legacy
+ * operation availability follows the legacy contract. No geometry field
+ * is an absolute address.
  * An unknown backend or state cannot establish operation availability.
  *
  * Flags describe operations available under the sampled medium and policy.
  * The host requires the corresponding recognized flag or capability bit
  * before each operation. Ignore unrecognized capability bits when decoding
  * a LIST ACK. An unrecognized bit never grants authority.
- * An AVAILABLE store sets ADOPTED because current device metadata proves
- * adoption of that layout. A zero binding permits only the LEGACY flag.
- * ABSENT, UNKNOWN and QUARANTINED permit only LEGACY regardless of binding.
+ * An AVAILABLE store sets ADOPTED because a current ownership mark (13.5)
+ * proves adoption of that layout. A zero binding permits only the LEGACY flag.
+ * ABSENT and UNKNOWN permit only LEGACY regardless of binding.
  * BLANK, FOREIGN and INCOMPATIBLE may additionally set INITIALIZE when
  * the raw region meets 13.2's proof requirements. SD never sets
  * INITIALIZE. Mask WRITE, DISPLAY and ERASE flags without adoption.
- * RESET_RETRY and RETIRE capabilities require RESET_REPORT. INFO and
- * LIST can return state while an operation is busy,
+ * INFO and LIST can return state while an operation is busy,
  * from a coherent evaluated snapshot. Invalidate before publishing a
  * changed config or detected medium. Dynamic admission rechecks still apply.
  *
@@ -4055,7 +4086,7 @@
  * (plain) or + 20 (SEC2). The 34-byte INFO needs ATT MTU 37 / 54;
  * indexed SLOT_DETAIL needs 33 / 50. The 37-byte compressed marked
  * WRITE_START needs ATT MTU 40 / 56. A page's fixed response overhead
- * is 7 bytes for LIST, 14 for SLOT_LIST, 15 for RESET_REPORT.
+ * is 7 bytes for LIST and 14 for SLOT_LIST.
  *
  * 13.2 OWNERSHIP, ADOPTION AND INITIALIZATION
  *
@@ -4065,23 +4096,20 @@
  * sealed SEC2 BLE owner session outside claim mode. If the generic gates
  * admit the frame
  * but owner authorization fails, return FORBIDDEN before examining its
- * body or querying media, report or offer state. Advertise only operations
+ * body or querying media or offer state. Advertise only operations
  * for which these rules can be met.
  *
  * SECTION 14.1 gives the slideshow subcommands' admission rules.
  * For the other subcommands, take the first applicable refusal in this order.
- * For RESET_RETRY and RETIRE use steps 1 and 2, then continue at 13.4.
  *   1. Decode shape and intrinsic fields. Bad lengths, reserved fields,
  *      zero bindings and invalid field combinations give MALFORMED.
- *      Unknown subcommands give UNSUPPORTED. See 13.3 for START selectors.
- *      RESET_REPORT, RESET_RETRY and RETIRE give UNSUPPORTED if the
- *      corresponding capability is absent.
- *   2. Evaluate the reference or report epoch. An unconfigured INFO ID
- *      gives UNKNOWN_STORE. A nonzero reference or report epoch that
- *      no longer matches gives STALE, even after removal, deconfiguration
- *      or quarantine. Details of the current store never override STALE.
- *   3. A current binding blocked by recovery evidence gives RECOVERY.
- *      A still-current, proven binding with temporary media
+ *      Unknown and reserved subcommands give UNSUPPORTED. See 13.3 for
+ *      START selectors.
+ *   2. Evaluate the reference. An unconfigured INFO ID gives
+ *      UNKNOWN_STORE. A nonzero reference that no longer matches gives
+ *      STALE, even after removal or deconfiguration. Details of the
+ *      current store never override STALE.
+ *   3. A still-current, proven binding with temporary media
  *      unavailability gives UNAVAILABLE. If continuity is uncertain,
  *      invalidate the binding and give STALE.
  *   4. For WRITE_START, DISPLAY, ERASE or ERASE_ALL, a still-current
@@ -4103,10 +4131,11 @@
  *
  * An ID identifies a location, never the inserted medium. A binding
  * represents proof of a specific medium, layout, config and live presence
- * at that location. For adopted media this uses durable device metadata
- * with a unique initialization nonce and independently verified physical
- * identity and bounds. A RAM counter, JEDEC model, filesystem label,
- * digest or stored nonce alone is insufficient. A fixed identity can
+ * at that location. For adopted media this uses the ownership mark on the
+ * medium (13.5), whose nonce names the adopted incarnation, checked
+ * against independently verified live physical identity and bounds. A RAM
+ * counter, JEDEC model, filesystem label, digest or a mark without the
+ * live identity check is insufficient. A fixed identity can
  * stand for a part only where independent replacement is impossible.
  * Unadopted media may expose a read-only evidence binding, usable for
  * inspection, ADOPT or INITIALIZE only. None can establish continuity
@@ -4122,31 +4151,37 @@
  * Invalidate a live binding on removal or uncertain continuity even if
  * the same medium returns. Never recycle a binding for a different proof
  * on the same device. A pending command cannot silently acquire a new
- * binding or run against another medium. No writes to medium or durable
- * metadata on refused admission.
+ * binding or run against another medium. No writes to the medium on
+ * refused admission.
  *
  * ADOPT requires a current unadopted binding and an explicit owner decision
  * made after INFO. Confirm compatible layout and proven media identity with
- * read-only inspection. Persist a fresh incarnation atomically outside the
- * image region, then ACK with a fresh binding for the same ID. Preserve
- * every medium byte. An already adopted store is a CONFLICT. Unresolved or
- * corrupt records refuse adoption. Preserve device evidence on unclaim and
- * config clear. Refuse new provisioning with CAPACITY if metadata cannot
- * hold it, keeping existing entries usable.
+ * read-only inspection. Write a fresh ADOPTED mark with a new nonce and
+ * verify it uncached under 13.5, then ACK with a fresh binding for the
+ * same ID. Preserve every image byte: on a raw store ADOPT programs one
+ * erased mark page and erases nothing; on SD it replaces only
+ * /OD/OWNER.ODM. A cut before the ACK leaves the store unadopted, or
+ * adopted if the complete mark survived. An already adopted store is a
+ * CONFLICT. A raw store with no usable mark page gives CAPACITY. The device keeps no
+ * ownership record of its own; unclaim and config clear leave marks in
+ * place.
  *
  * INITIALIZE is only for a board-approved raw image region with proven
  * media identity, current physical bounds, verified non-overlap and
  * independent stable reads of the relevant format sector. SD stays
  * ADOPT-only. Never offer or admit INITIALIZE for a current adoption: an
  * AVAILABLE store or an adopted, compatible READ_ONLY layout. An
- * incompatible previously adopted layout can be initialized after proving
- * the current bounds, identity and eligibility under SECTION 12, retiring
- * its earlier incarnation.
+ * incompatible layout under an earlier mark can be initialized after
+ * proving the current bounds, identity and eligibility under SECTION 12;
+ * erasing the format sector removes the earlier mark. A damaged IDIS
+ * prefix or an unsupported version is INCOMPATIBLE and can be offered;
+ * for an unsupported version the host first offers firmware that
+ * supports it. Every store that sets INITIALIZE accepts SCRUB.
  *
  * Every R that INFO issues with INITIALIZE set is an evidence binding,
- * also when an older adoption record exists for the location. It stands
- * for the inspected format sector, recovery state, config, medium, bounds,
- * non-overlap and layout. The device keeps that evidence; INFO carries no
+ * also when an earlier mark exists on the medium. It stands for the
+ * inspected format sector, config, medium, bounds, non-overlap and
+ * layout. The device keeps that evidence; INFO carries no
  * digest. Any change in it issues a new binding, even when the state
  * stays the same.
  *
@@ -4156,8 +4191,9 @@
  * a new offer for its R. Sleep, session end, config change and
  * invalidation of R also clear it. Other subcommands leave it unchanged.
  * Before the host sends INITIALIZE, it MUST identify the specific device,
- * location, observed state and destructive effect to the human owner and
- * obtain explicit consent. The host tells the owner when earlier matching
+ * location, observed state and destructive effect, including whether it
+ * asks for SCRUB, to the human owner and obtain explicit consent. The host
+ * tells the owner when earlier matching
  * configuration or firmware could recover existing images before offering
  * initialization of an incompatible layout. The device enforces no
  * consent window; a host may expire its own prompt. If the session has
@@ -4165,11 +4201,14 @@
  * and state match what the owner saw. Never retry INITIALIZE
  * automatically.
  *
- * The body is exactly R and expected_state, the INFO state the owner saw:
- * BLANK, FOREIGN or INCOMPATIBLE. Any other length or state value is
- * MALFORMED, so a nine-byte body is refused. 0x07 is reserved and gives
- * UNSUPPORTED. A generic gate refusal or FORBIDDEN leaves the offer in
- * place. Once owner authorization passes and the subcommand is recognized
+ * The body is exactly R, expected_state and options. expected_state is
+ * the INFO state the owner saw: BLANK, FOREIGN or INCOMPATIBLE. Options
+ * bit 0 (OD_STORE_INITIALIZE_SCRUB) asks for a scrub; bits 1-7 are
+ * reserved and must be zero. Any other length, state value or a reserved
+ * option bit is MALFORMED, so nine- and ten-byte bodies are refused. 0x07
+ * is reserved and gives UNSUPPORTED. A generic gate refusal or FORBIDDEN
+ * leaves the offer in place. Once owner authorization passes and the
+ * subcommand is recognized
  * as INITIALIZE, consume the session's offer before checking the body.
  * The same attempt may use the consumed offer. Every refusal of that
  * attempt, MALFORMED included, leaves no offer; another attempt needs a
@@ -4181,39 +4220,47 @@
  *      13.2 steps 1 and 2. As for every store subcommand this precedes
  *      BUSY; only STALE found by the locked re-proof in step 5 ranks
  *      after BUSY.
- *   2. Known recovery evidence, a pending reset or ambiguous recovery
- *      gives RECOVERY. A temporarily unavailable medium whose continuity
- *      is still proven gives UNAVAILABLE and leaves R current. If
+ *   2. A temporarily unavailable medium whose continuity is still
+ *      proven gives UNAVAILABLE and leaves R current. If
  *      unavailability leaves continuity uncertain, invalidate R and give
  *      STALE.
  *   3. A store outside a board-approved raw region, including any SD
  *      store, gives UNSUPPORTED.
  *   4. BUSY if incompatible work holds the store.
  *   5. Under exclusive ownership repeat independent stable reads of the
- *      format sector and re-prove media identity, bounds, non-overlap,
- *      config and recovery state. A failed read gives IO and leaves R
- *      current only while continuity is independently proven. A failed
- *      read or unavailable medium that prevents proving continuity, or any
- *      difference from what R stands for, including newly found recovery
- *      evidence or a pending reset, or failed identity, bounds or
- *      non-overlap proof, invalidates R and gives STALE.
+ *      format sector and re-prove media identity, bounds, non-overlap
+ *      and config. A failed read gives IO and leaves R current only while
+ *      continuity is independently proven. A failed read or unavailable
+ *      medium that prevents proving continuity, or any difference from
+ *      what R stands for, or failed identity, bounds or non-overlap
+ *      proof, invalidates R and gives STALE.
  *   6. A current adoption, or a current state other than expected_state,
  *      gives CONFLICT.
  *   7. An absent offer, or one for another R, gives CONFIRMATION.
- *   8. CAPACITY if the incarnation and recovery records cannot be
- *      reserved, then MTU if the reply cannot fit.
+ *   8. MTU if the reply cannot fit.
  * Recheck the live owner session immediately before the first write. A
- * journal or cached address supplies no erase authority.
+ * cached address supplies no erase authority.
  *
- * On admission perform SECTION 12's durable CLEARING and PUBLISHING
- * sequence in the reserved space, verify the empty layout and commit the
- * new adopted incarnation with a fresh initialization nonce before
- * reporting success. ACK uses the same ID with a new binding. INFO then
- * reports AVAILABLE and ADOPTED for that layout. Finish locally after
- * disconnect only while ownership and identity are certain; a failed or
- * lost reply can leave an incomplete operation. After a cut, re-evaluate
- * read-only under SECTION 12. Any further erase requires fresh admission
- * and consent. Keep provisioning metadata outside existing slot regions.
+ * On admission, under exclusive ownership: erase and verify the whole
+ * format sector, which removes every earlier mark; erase and verify each
+ * slot header sector, or with SCRUB every sector of the image region;
+ * publish the new 32-byte prefix once and verify it; then program a fresh
+ * ADOPTED mark with a new nonce in page 1 under 13.5 and verify it before
+ * reporting success. INITIALIZE writes no SECTION 12 recovery record.
+ * ACK uses the same ID with a new binding. INFO then reports AVAILABLE
+ * and ADOPTED for that layout. Finish locally after disconnect only while
+ * ownership and identity are certain; a failed or lost reply can leave an
+ * incomplete operation. After a cut, re-evaluate read-only under SECTION
+ * 12: the bytes read BLANK, FOREIGN, a compatible unadopted layout, or
+ * AVAILABLE if the complete mark survived.
+ * Any further erase requires fresh admission and consent.
+ *
+ * Without SCRUB, earlier payload bytes can survive in slot strides. No
+ * firmware path reads them: slots are reached only through a valid
+ * prefix and every upload erases its destination first. SCRUB is the
+ * only sanitization INITIALIZE gives. Allow the reply up to
+ * 0.4 s x (region_bytes / erase_bytes) + 20 s, plus 2 s per MiB of
+ * region_bytes with SCRUB, using INFO's values.
  *
  * 13.3 QUALIFIED IMAGE OPERATIONS
  *
@@ -4294,95 +4341,139 @@
  * affects only the legacy source. Qualified operations do not change
  * action source selection. Existing compatible image layouts remain
  * readable on older firmware, subject to SECTION 12 downgrade limits.
- * Older firmware does not enforce qualified ownership or quarantine.
+ * Older firmware does not enforce qualified ownership.
  * Resolve recovery before downgrade. Older hosts can continue using
  * the legacy view (including guarded uploads to compatible, unadopted
  * legacy media). A host MUST NOT translate failed qualified mutations
  * into legacy mutations.
  *
- * 13.4 FACTORY RESET, RECOVERY AND REPORTING
+ * 13.4 FACTORY RESET
  *
  * Factory reset uses trusted physical authorization independently of BLE
- * ownership. Persist and verify reset intent and the inventory of every
- * proven provisioned store, including proven implicit legacy stores and
- * excluded, removed and absent stores, before clearing config,
- * credentials or ownership information. Refuse
- * the multi-store reset before mutation if the inventory cannot be saved.
- * Do not trust a former binding or journal address for erase. Re-prove
- * media, approved region, bounds and continuity independently just before
- * each store's operation. Try every safely reachable inventoried medium.
- * Follow SECTION 12 full raw blank verification and card /OD deletion
- * rules; neither a missing card nor unverified deletion is a success.
- * Publish verified outcomes durably per entry. Preserve unresolved records,
- * including on config clear, reboot and UNCLAIM. If outcome publication
- * fails, leave the last durable entry unresolved and keep it quarantined.
- * Do not clear config or credentials until the outcomes are durable.
- * No subsequent success hides an earlier incomplete attempt. Unclaim
- * alone does not erase, release ownership evidence or dismiss recovery.
+ * ownership. Before clearing config, credentials or ownership
+ * information, persist the device's reset stage, an attempt count and a
+ * reset identifier: 8 bytes from the device's cryptographic random
+ * source, not all zero, drawn once per reset and kept until it finishes.
+ * The device keeps no store inventory, per-store outcome or report. On
+ * every attempt, holding store ownership, take every configured location
+ * in turn:
+ *   - Fixed raw store: under ownership re-prove its medium identity,
+ *     approved bounds and continuity as for INITIALIZE (13.2), and stop
+ *     work on it at any loss of them; a store that fails the proof is not
+ *     touched in this attempt. Erase the format sector and verify that it
+ *     reads FF in all 4096 bytes, which removes the layout and every mark.
+ *     Then erase and verify every other sector of the image region. The
+ *     reset programs nothing: a sector whose erase or verification fails
+ *     is left as it is and the loop moves on.
+ *   - Inserted card, first attempt: on a guarded mount with the card
+ *     identified by CID, replace /OD/OWNER.ODM with a RESETTING mark
+ *     naming this device, this reset's identifier and the card's live
+ *     identity and layout key, and verify it as ADOPT does (13.5). Only
+ *     then delete every /OD/NNN.ODF, verify that none remain, and delete
+ *     the mark, then /OD if empty. A card with no mark or another
+ *     device's mark is reset the same way. If the RESETTING mark cannot be
+ *     written and verified, delete nothing from that card.
+ *   - Absent card: nothing. It keeps its files and mark and reads adopted
+ *     again if it returns to this device.
  *
- * An unresolved entry quarantines the implicated medium across all
- * locations and reconfiguration. Never auto-adopt ambiguous or orphaned
- * media. Replacement at the old location does not resolve the record.
- * If matching cannot be proven or excluded, keep the candidate
- * unavailable. A durable journal blocks access and never authorizes
- * resumed erasure by itself. Each retry needs physical confirmation of
- * this exact entry and fresh independent proof. Incomplete or corrupt
- * state is unavailable for adoption and playback. Never silently evict
- * unresolved evidence. On RETIRE require an irretrievably missing medium,
- * an explicit physical owner acknowledgment of incomplete sanitization
- * and a board with a trusted confirmation path. Atomically preserve its
- * RETIRED_UNSANITIZED result before freeing the active ownership record.
- * Keep enough evidence to identify a returning retired medium or detect
- * ambiguity. Retirement writes no medium. A returning or indistinguishable
- * medium requires fresh qualification and never silently becomes adopted
- * again. Apply the access block to legacy image operations and playback
- * as well as qualified access.
+ * Boot resumes a reset interrupted before it finished and repeats the
+ * store loop, at most three attempts in all; the persisted stage counts
+ * them. On resume a fixed raw store is re-proven and erased again. A card
+ * is touched only if its mark file holds a valid RESETTING mark that
+ * names this device, carries the persisted reset identifier, and whose
+ * medium and bind equal the card's live identity and the CRC-32 of its
+ * live layout key; verify that mark again, then finish the deletion. Any
+ * other card is left alone, including one that was absent at the first
+ * attempt, one whose mark the cut attempt had not yet replaced, and one
+ * carrying a RESETTING mark from an earlier reset. The reset then
+ * finishes and clears config and credentials whatever the store outcome,
+ * also when a hardware fault prevents erasing a format sector; such a
+ * store can keep its earlier layout, mark and images. Afterwards INFO
+ * reports every store from its bytes and offers INITIALIZE, with SCRUB,
+ * where 13.2 allows. A RESETTING mark seen outside a reset reads
+ * unadopted. Unclaim alone erases nothing and removes no mark.
  *
- * RESET_REPORT records are [id:1][backend:1][outcome:1] in durable
- * report order; ID/backend identify the location/type at reset, not the
- * current occupant. Several old entries can have the same ID. Start at
- * index 0. Next is start+count if more entries exist and FFFF otherwise;
- * FFFF is reserved, never a start or entry. An out-of-range start produces
- * an empty terminal page. A zero epoch, zero flags, zero count and FFFF
- * means no report. Every durable publication changes the nonzero epoch.
- * Compare epochs across pages and start again at zero on change. Keep
- * records and epochs through power loss, credential clearing and reclaim.
- * Include only location IDs, backend types and outcomes in records.
- * IN_PROGRESS marks an unfinished attempt; INCOMPLETE marks an unverified
- * outcome of the latest attempt and any unresolved or unsanitized entry.
- * VERIFIED_AFTER_INCOMPLETE records the prior failure after verified retry.
+ * 13.5 OWNERSHIP MARK
  *
- * Authorize report reads only for the current owner under a live sealed
- * SEC2 BLE session outside claim mode. Once credentials are cleared,
- * the report stays durable and unavailable over the wire until a new
- * owner completes physical claim and establishes a fresh session.
- * Removed credentials cannot read the report. No recovery action or
- * access to the former owner's images is implied by report access.
+ * A store is adopted only through a mark on its own medium. The device
+ * keeps no ownership record for any store. Per-location evidence, proof
+ * counters and bindings live in RAM and are rebuilt after boot.
  *
- * RESET_RETRY and RETIRE are sealed owner requests. The host obtains the
- * epoch and entry by reading RESET_REPORT. A zero request epoch or FFFF
- * entry is MALFORMED. Following authorization, syntax and capability
- * checks, a mismatched epoch gives STALE. An entry beyond the current
- * report count or a durable entry ineligible for the requested action
- * gives CONFLICT. Only unresolved entries are eligible.
+ * A mark is OD_STORE_MARK_SIZE bytes. Integers are little-endian.
  *
- * Only after these checks require trusted local confirmation bound to the
- * exact action, epoch, entry, owner and session, no older than 30 seconds
- * at admission. Earlier refusals leave it untouched. Consume matching
- * confirmation before taking ownership, even if the attempt then fails. A generic button event,
- * claim credential, stale intent or old reset marker alone does not
- * qualify. Without matching confirmation return CONFIRMATION before
- * inspecting the original target. After confirmation, obtain exclusive
- * ownership or return BUSY. RESET_RETRY requires fresh, independent proof
- * of original media identity and bounds. RETIRE requires fresh evidence
- * that the original medium is no longer present. If proof for the
- * requested action is insufficient, return RECOVERY. If RETIRE proves
- * the original medium is still present, return CONFLICT. RESET_RETRY
- * scrubs and verifies only the original independently proven store.
- * ACK either command only after durable result publication; its echo is
- * the epoch and entry of the request.
- * A failed or lost reply requires RESET_REPORT before another consent.
- * Do not expose retry or retirement where physical confirmation is absent.
+ *     Offset   Contents
+ *     0-3      4F 44 4F 57 (ODOW, OD_STORE_MARK_MAGIC)
+ *     4        version, OD_STORE_MARK_VERSION
+ *     5        kind: 01 ADOPTED, 02 RESETTING
+ *     6-7      00 00
+ *     8-23     device: board identity of the writing device
+ *     24-31    nonce: 8 random bytes, not all zero
+ *     32-47    medium: live identity of the medium
+ *     48-51    bind:u32le, CRC-32 of the layout key
+ *     52-59    reset: zero in an ADOPTED mark; in a RESETTING mark the
+ *              reset identifier of 13.4, not all zero
+ *     60-63    CRC-32 over bytes [0, 60), u32le
+ *
+ * CRC-32 is the CRC-32/ISO-HDLC of SECTION 12.1. A mark is valid when its
+ * magic, version, kind, zero bytes 6-7, reset field for its kind, nonzero
+ * nonce and CRC all check. Every mark written gets a fresh nonce.
+ * device is a 16-byte controller identity that survives firmware update,
+ * unclaim and factory reset; the target defines it and zero-pads unused
+ * bytes. It is not secret. medium is the identity read from the medium at
+ * mount: for a raw store the flash part's unique ID and JEDEC ID as the
+ * target defines them under SECTION 12.3's identity rules, zero-padded;
+ * for SD the 16-byte CID. The layout key is, for a raw store, the 32-byte
+ * prefix followed by start:u32le and length:u32le, the image region's
+ * byte offset and size on the medium; for SD, capacity in bytes:u64le
+ * followed by the FAT volume serial:u32le. The nonce comes from the
+ * device's cryptographic random source and names the adopted incarnation
+ * for 13.2 continuity and 14.3 retained navigation.
+ *
+ * A store is adopted when its current mark is valid, of kind ADOPTED,
+ * names this device, and its medium and bind equal the live identity and
+ * the CRC-32 of the live layout key. Anything else reads unadopted: no
+ * mark, an invalid or torn mark, RESETTING, another device, another
+ * medium or a changed layout. A compatible unadopted layout is READ_ONLY
+ * with ADOPT. A mark never makes a store unavailable. Anyone holding the
+ * medium can write a mark naming this device and so have it read adopted;
+ * on a card this exposes nothing a PC cannot already read or change, and
+ * only this firmware writes a fixed part.
+ *
+ * Raw stores keep marks in pages OD_STORE_MARK_PAGE_FIRST to
+ * OD_STORE_MARK_PAGE_LAST of the format sector, each OD_STORE_MARK_PAGE_SIZE
+ * bytes at sector offset 256 x page. A mark fills the first 64 bytes of a
+ * page; the other 192 stay FF. Each page is programmed once and never
+ * rewritten in place. A page holds a mark only when its first 64 bytes
+ * are a valid mark and its 192-byte suffix reads FF; a page with any other
+ * suffix is dirty and holds none. Raw stores write only ADOPTED marks and
+ * the reader ignores a RESETTING mark in a page. The current mark is the
+ * ADOPTED mark in the highest page that holds one; erased, torn, dirty,
+ * invalid and RESETTING pages are skipped. ADOPT programs the lowest
+ * erased page above the highest page that is not erased in all 256 bytes,
+ * then reads that page back uncached and checks the mark and its FF
+ * suffix before the ACK. A cut before the ACK leaves the page erased, torn
+ * or holding the complete mark: a complete valid mark reads adopted, the
+ * others unadopted, and a later ADOPT follows the same page rule. If page
+ * 15 is not erased, ADOPT gives CAPACITY. Every format erases the whole
+ * format sector and so removes every mark, including a config-driven
+ * format under 12.3 and 0x004F. Only INITIALIZE writes a mark as part of
+ * a format. Older
+ * firmware reads only the 32-byte prefix and ignores the mark pages.
+ *
+ * A card keeps its mark in OD_STORE_MARK_FILE (/OD/OWNER.ODM), exactly
+ * 64 bytes holding one mark; any other length is invalid. It is not an
+ * NNN.ODF name, so slot scanners and older readers ignore it. ADOPT, on a
+ * guarded mount with the card identified by CID, removes any existing
+ * mark file, creates /OD if missing, creates the mark file exclusively,
+ * writes, syncs and closes it. Under continuing card ownership it then
+ * discards writer, filesystem and disk caches, remounts the same guarded
+ * card without device reinitialization, re-reads the mark file read-only
+ * and checks its exact length and mark and the card's continuity under
+ * SECTION 12.4 before the ACK. A cut before the ACK leaves no file, a torn
+ * one or the complete mark: a complete valid mark reads adopted, the
+ * others unadopted. ERASE, ERASE_ALL, legacy erase and uploads never
+ * remove the mark. Factory reset writes and verifies a RESETTING mark the
+ * same way under 13.4.
  * ========================================================================== */
 
 #define OD_STORE_PROTO_MINOR            14u
@@ -4397,9 +4488,7 @@
 #define OD_STORE_DISPLAY                0x09u
 #define OD_STORE_ERASE                  0x0Au
 #define OD_STORE_ERASE_ALL              0x0Bu
-#define OD_STORE_RESET_REPORT           0x0Cu
-#define OD_STORE_RESET_RETRY            0x0Du
-#define OD_STORE_RETIRE                 0x0Eu
+/* 0x0C..0x0E reserved. */
 #define OD_STORE_SLIDESHOW_INFO         0x0Fu
 #define OD_STORE_SLIDESHOW_CONFIG       0x10u
 
@@ -4407,13 +4496,11 @@
 #define OD_STORE_BINDING_SIZE           8u
 #define OD_STORE_PAGE_MAX               32u
 #define OD_STORE_LIST_END               0xFFu
-#define OD_STORE_REPORT_END             0xFFFFu
-#define OD_STORE_CONFIRM_WINDOW_S       30u   /* RESET_RETRY / RETIRE local confirmation age */
+
+/* INITIALIZE options bits. Other bits reserved, send zero. */
+#define OD_STORE_INITIALIZE_SCRUB       0x01u
 
 /* LIST capability bits. Other bits reserved, send zero. */
-#define OD_STORE_CAP_RESET_REPORT       0x0001u
-#define OD_STORE_CAP_RESET_RETRY        0x0002u
-#define OD_STORE_CAP_RETIRE             0x0004u
 #define OD_STORE_CAP_SLIDESHOW          0x0008u
 #define OD_STORE_CAP_BINDINGS           0x0010u
 #define OD_STORE_CAP_ACTION             0x0020u
@@ -4446,23 +4533,23 @@
 #define OD_STORE_STATE_INCOMPATIBLE     0x03u
 #define OD_STORE_STATE_AVAILABLE        0x04u
 #define OD_STORE_STATE_READ_ONLY        0x05u
-#define OD_STORE_STATE_QUARANTINED      0x06u
+/* 0x06 reserved. */
 #define OD_STORE_STATE_UNKNOWN          0x07u
 
 #define OD_STORE_GUARD_EMPTY            0x00u
 #define OD_STORE_GUARD_EXACT            0x01u
 #define OD_STORE_GUARD_RESTART          0x02u
 
-#define OD_STORE_REPORT_INCOMPLETE       0x01u
-#define OD_STORE_REPORT_IN_PROGRESS      0x02u
-#define OD_STORE_RESET_VERIFIED           0x00u /* required deletion verified */
-#define OD_STORE_RESET_PENDING            0x01u /* action not yet evaluated */
-#define OD_STORE_RESET_ABSENT             0x02u /* original medium absent */
-#define OD_STORE_RESET_UNPROVEN           0x03u /* identity, continuity or bounds unproven */
-#define OD_STORE_RESET_IO                 0x04u /* deletion or verification failed */
-#define OD_STORE_RESET_METADATA           0x05u /* evidence update failed */
-#define OD_STORE_RESET_RETIRED_UNSANITIZED 0x06u /* retired by physical confirmation */
-#define OD_STORE_RESET_VERIFIED_AFTER_INCOMPLETE 0x07u
+/* Ownership mark (13.5). */
+#define OD_STORE_MARK_SIZE              64u
+#define OD_STORE_MARK_MAGIC             0x574F444Fu /* "ODOW" */
+#define OD_STORE_MARK_VERSION           1u
+#define OD_STORE_MARK_ADOPTED           0x01u
+#define OD_STORE_MARK_RESETTING         0x02u
+#define OD_STORE_MARK_PAGE_SIZE         256u
+#define OD_STORE_MARK_PAGE_FIRST        1u
+#define OD_STORE_MARK_PAGE_LAST         15u
+#define OD_STORE_MARK_FILE              "/OD/OWNER.ODM"
 
 /* ==========================================================================
  * SECTION 14 -- ORDERED SLIDESHOW SOURCES (optional, 2.15)
@@ -4542,7 +4629,7 @@
  *
  * A new or upgraded device without a saved preference for its current
  * claim uses LEGACY. Preference storage is independent of the board config
- * blob, image media, and provisioning and reset records. Ordinary config
+ * blob, image media and the factory-reset stage. Ordinary config
  * write, CONFIG_CLEAR, reboot and media change preserve the preference.
  * A downgraded device uses legacy behavior. On re-upgrade restore a saved
  * preference only if continuity of the claim that saved it can be proven.
@@ -4550,8 +4637,7 @@
  * A removed location remains an unavailable entry and never identifies a
  * different endpoint. Unclaim restores LEGACY as part of the key scrub,
  * keeping images and independent provisioning evidence. Physical factory
- * reset clears the preference when clearing config under 13.4; unresolved
- * reset work keeps its durable evidence and remains quarantined. Enforce
+ * reset clears the preference when clearing config under 13.4. Enforce
  * these transitions across interrupted writes and reboot.
  *
  * The protocol list ceiling bounds a full CONFIG frame to 13 bytes and
@@ -4601,7 +4687,7 @@
  * Enablement permits board-approved read-only inspection only until 13.2
  * authorization and required continuity proof. Removing 0xB6 from a blob,
  * including when a legacy editor drops it, deconfigures only those
- * locations. Keep their protection and recovery records under 13.4.
+ * locations; their media keep their ownership marks.
  * Preserve unrelated bindings byte-for-byte when editing a config.
  * No 0xB6 add, removal or rewrite initializes, erases or reformats media
  * or modifies the owner preference. Apply the existing checked legacy
@@ -4682,8 +4768,8 @@
  * qualified identity is already known on glass. Failed or dropped work
  * completes the existing TIMER path once and never schedules its own retry.
  *
- * Retained qualified navigation carries the durable adopted medium and
- * layout incarnation from 13.2, the location and the slot identity. Never
+ * Retained qualified navigation carries the adopted incarnation (the 13.5
+ * mark nonce), the location and the slot identity. Never
  * retain a connection-bound wire token as identity. Revalidate proof at
  * access or wake. Scope invalidation to the affected medium and preserve
  * unrelated navigation. A proven unchanged incarnation can retain its

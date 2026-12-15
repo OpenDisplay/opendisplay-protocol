@@ -443,50 +443,35 @@ PEER_CHANGES = {
 }
 
 
-def encode_mark(kind, device, nonce, medium, bind, reset=bytes(8)):
-    body = struct.pack("<IBBH16s8s16sI8s", protocol.OD_STORE_MARK_MAGIC, protocol.OD_STORE_MARK_VERSION,
-                       kind, 0, device, nonce, medium, bind, reset)
+def encode_mark(kind, device, nonce, medium, bind):
+    body = struct.pack("<IBBH16s8s16sI8x", protocol.OD_STORE_MARK_MAGIC, protocol.OD_STORE_MARK_VERSION,
+                       kind, 0, device, nonce, medium, bind)
     return body + struct.pack("<I", zlib.crc32(body))
 
 
 def decode_mark(data):
     require(len(data) == protocol.OD_STORE_MARK_SIZE, "wrong mark length")
-    magic, version, kind, zero, device, nonce, medium, bind, reset, crc = struct.unpack(
+    magic, version, kind, zero, device, nonce, medium, bind, reserved, crc = struct.unpack(
         "<IBBH16s8s16sI8sI", data)
     require(magic == protocol.OD_STORE_MARK_MAGIC and version == protocol.OD_STORE_MARK_VERSION,
             "wrong mark magic or version")
-    require(kind in (protocol.OD_STORE_MARK_ADOPTED, protocol.OD_STORE_MARK_RESETTING), "wrong mark kind")
-    require(not zero and nonce != bytes(8), "wrong mark reserved bytes or nonce")
-    # The reset field is zero in an ADOPTED mark and the nonzero reset identifier in a RESETTING mark.
-    require((reset == bytes(8)) == (kind == protocol.OD_STORE_MARK_ADOPTED), "wrong mark reset field")
+    require(kind == protocol.OD_STORE_MARK_ADOPTED, "wrong mark kind")
+    require(not zero and reserved == bytes(8) and nonce != bytes(8), "wrong mark reserved bytes or nonce")
     require(crc == zlib.crc32(data[:60]), "wrong mark CRC")
-    return kind, device, nonce, medium, bind, reset
+    return kind, device, nonce, medium, bind
 
 
 def mark_adopts(data, device, live_medium, live_bind):
     try:
-        kind, owner, _, medium, bind, _ = decode_mark(data)
+        _, owner, _, medium, bind = decode_mark(data)
     except ValueError:
         return False
-    return (kind == protocol.OD_STORE_MARK_ADOPTED and owner == device
-            and medium == live_medium and bind == live_bind)
+    return owner == device and medium == live_medium and bind == live_bind
 
 
 def card_mark_adopts(mark_file, device, live_medium, live_bind):
     """/OD/OWNER.ODM: exactly one mark; any other length is invalid."""
     return len(mark_file) == protocol.OD_STORE_MARK_SIZE and mark_adopts(mark_file, device, live_medium, live_bind)
-
-
-def resume_touches_card(mark_file, device, reset_id, live_medium, live_bind):
-    """Boot resume of a factory reset touches only a card carrying this reset's RESETTING mark."""
-    if len(mark_file) != protocol.OD_STORE_MARK_SIZE:
-        return False
-    try:
-        kind, owner, _, medium, bind, reset = decode_mark(mark_file)
-    except ValueError:
-        return False
-    return (kind == protocol.OD_STORE_MARK_RESETTING and owner == device and reset == reset_id
-            and medium == live_medium and bind == live_bind)
 
 
 def mark_pages(sector):
@@ -496,15 +481,15 @@ def mark_pages(sector):
 
 
 def page_mark(data):
-    """The ADOPTED mark a raw page holds, or None (erased, torn, dirty suffix, invalid or RESETTING)."""
+    """The mark a raw page holds, or None (erased, torn, dirty suffix or invalid)."""
     mark, suffix = data[:protocol.OD_STORE_MARK_SIZE], data[protocol.OD_STORE_MARK_SIZE:]
     if suffix != b"\xff" * len(suffix):
         return None
     try:
-        kind = decode_mark(mark)[0]
+        decode_mark(mark)
     except ValueError:
         return None
-    return mark if kind == protocol.OD_STORE_MARK_ADOPTED else None
+    return mark
 
 
 def current_mark(sector):
@@ -911,13 +896,12 @@ class TestStoreVectors(unittest.TestCase):
         for key, case in marks["marks"].items():
             with self.subTest(key=key):
                 medium = marks[case["medium"]]
-                reset = packet(case.get("reset", "00 00 00 00 00 00 00 00"))
                 encoded = encode_mark(case["kind"], device, packet(case["nonce"]),
-                                      packet(medium["medium"]), medium["bind"], reset)
+                                      packet(medium["medium"]), medium["bind"])
                 self.assertEqual(encoded, packet(case["bytes"]))
                 self.assertEqual(decode_mark(encoded),
                                  (case["kind"], device, packet(case["nonce"]),
-                                  packet(medium["medium"]), medium["bind"], reset))
+                                  packet(medium["medium"]), medium["bind"]))
 
     def test_invalid_marks_are_rejected(self):
         good = packet(self.vectors["ownership_marks"]["marks"]["raw_adopted"]["bytes"])
@@ -934,17 +918,16 @@ class TestStoreVectors(unittest.TestCase):
             "magic": resealed(0, 0x50),
             "version": resealed(4, 2),
             "kind_zero": resealed(5, 0),
+            "kind_reserved": resealed(5, 2),
             "kind_unknown": resealed(5, 3),
             "reserved_6": resealed(6, 1),
-            "reset_in_adopted": resealed(52, 1),
+            "reserved_52": resealed(52, 1),
+            "reserved_59": resealed(59, 1),
             "erased": b"\xff" * protocol.OD_STORE_MARK_SIZE,
         }
         zero_nonce = bytearray(good[:60])
         zero_nonce[24:32] = bytes(8)
         cases["zero_nonce"] = bytes(zero_nonce) + struct.pack("<I", zlib.crc32(zero_nonce))
-        resetting = bytearray(packet(self.vectors["ownership_marks"]["marks"]["sd_resetting"]["bytes"])[:60])
-        resetting[52:60] = bytes(8)
-        cases["resetting_without_reset"] = bytes(resetting) + struct.pack("<I", zlib.crc32(resetting))
         for key, data in cases.items():
             with self.subTest(key=key):
                 with self.assertRaises(ValueError):
@@ -962,8 +945,6 @@ class TestStoreVectors(unittest.TestCase):
                 self.assertFalse(mark_adopts(mark, device, bytes(16), live["bind"]))
                 self.assertFalse(mark_adopts(mark, device, medium, live["bind"] ^ 1))
                 self.assertFalse(mark_adopts(mark[:-1] + b"\x00", device, medium, live["bind"]))
-        resetting = packet(marks["marks"]["sd_resetting"]["bytes"])
-        self.assertFalse(mark_adopts(resetting, device, packet(marks["sd"]["medium"]), marks["sd"]["bind"]))
 
     def test_raw_mark_pages(self):
         marks = self.vectors["ownership_marks"]
@@ -1009,13 +990,6 @@ class TestStoreVectors(unittest.TestCase):
         program_page(dirty, 5, first)
         dirty[5 * 256 + 200] = 0x7F
         self.assertEqual(current_mark(dirty), second)
-        # A RESETTING mark in a raw page is ignored; the highest ADOPTED mark stays current.
-        resetting = encode_mark(protocol.OD_STORE_MARK_RESETTING, device, packet("09 0A 0B 0C 0D 0E 0F 10"),
-                                medium, raw["bind"], packet(marks["earlier_reset"]))
-        ignored = bytearray(sector)
-        program_page(ignored, 4, resetting)
-        self.assertEqual(current_mark(ignored), second)
-        self.assertEqual(adopt_page(ignored), 5)
         # A higher valid ADOPTED mark for another device is current and leaves the store unadopted.
         foreign = bytearray(sector)
         program_page(foreign, 4, encode_mark(protocol.OD_STORE_MARK_ADOPTED, bytes(16),
@@ -1085,29 +1059,6 @@ class TestStoreVectors(unittest.TestCase):
         self.assertFalse(card_mark_adopts(mark + b"\xff", device, medium, sd["bind"]))
         self.assertFalse(card_mark_adopts(b"", device, medium, sd["bind"]))
 
-    def test_reset_resume_requires_the_current_reset(self):
-        marks = self.vectors["ownership_marks"]
-        device = packet(marks["device"])
-        sd = marks["sd"]
-        medium = packet(sd["medium"])
-        case = marks["marks"]["sd_resetting"]
-        current = packet(case["reset"])
-        resetting = packet(case["bytes"])
-        self.assertTrue(resume_touches_card(resetting, device, current, medium, sd["bind"]))
-        earlier = packet(marks["earlier_reset"])
-        self.assertFalse(resume_touches_card(resetting, device, earlier, medium, sd["bind"]))
-        old_card = encode_mark(protocol.OD_STORE_MARK_RESETTING, device, packet(case["nonce"]), medium,
-                               sd["bind"], earlier)
-        self.assertFalse(resume_touches_card(old_card, device, current, medium, sd["bind"]))
-        self.assertFalse(resume_touches_card(resetting, bytes(16), current, medium, sd["bind"]))
-        self.assertFalse(resume_touches_card(resetting, device, current, bytes(16), sd["bind"]))
-        self.assertFalse(resume_touches_card(resetting, device, current, medium, sd["bind"] ^ 1))
-        self.assertFalse(resume_touches_card(resetting[:40], device, current, medium, sd["bind"]))
-        adopted = packet(marks["marks"]["sd_adopted"]["bytes"])
-        self.assertFalse(resume_touches_card(adopted, device, current, medium, sd["bind"]))
-        # Outside a reset a RESETTING mark reads unadopted.
-        self.assertFalse(card_mark_adopts(resetting, device, medium, sd["bind"]))
-
     def test_legacy_host_view_and_scope(self):
         legacy = self.vectors["legacy"]
         info = struct.pack(">H", protocol.CMD_FLASH_INFO)
@@ -1132,6 +1083,17 @@ class TestStoreVectors(unittest.TestCase):
         self.assertEqual(packet(legacy["legacy_decrypt_refusal"]), packet(legacy["erase_all_ack"]))
         self.assertEqual(legacy_slots(packet(legacy["verify_erase_list"]), 0, 2),
                          ((0, 0xFF, 0), (1, 0xFF, 0)))
+
+        # On an adopted store, ERASE and a PRELOAD arm without an owner session get the gate's
+        # auth-required frame, which no slot ACK can match (slots stay below 0xF0).
+        arm = struct.pack(">HB", protocol.CMD_FLASH_PRELOAD, 0)
+        self.assertEqual(arm, packet(legacy["adopted_preload_arm_request"]))
+        for name, echo in (("adopted_erase_all_unowned", protocol.RESP_FLASH_ERASE),
+                           ("adopted_preload_arm_unowned", protocol.RESP_FLASH_PRELOAD)):
+            reply = packet(legacy[name])
+            self.assertEqual(reply, bytes((protocol.RESP_ACK, echo, protocol.RESP_AUTH_REQUIRED)))
+            self.assertGreaterEqual(reply[2], protocol.OD_FLASH_SLOT_COUNT_MAX)
+        self.assertNotEqual(packet(legacy["adopted_erase_all_unowned"]), packet(legacy["erase_all_ack"]))
 
     def test_downgrade_peer_keeps_legacy_slot_access(self):
         downgrade = self.vectors["downgrade"]

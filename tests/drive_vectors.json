@@ -11,30 +11,6 @@
     "end_refresh_timeout": "00 74",
     "end_success": "00 73"
   },
-  "standalone_transactions": {
-    "identification_pending": {
-      "assumption": "The configured display candidate (0xB4) requires identification. At least one qualified set for M=1 passes the destination and resource checks.",
-      "request": "00 4A 02 01",
-      "reply": "FF 4A 02 01 01"
-    },
-    "raw_recovery": {
-      "diagnostic_query": "00 4E FF",
-      "read_failure": "00 4E FF 04 01",
-      "unknown_version": "00 4E FF 08 7E",
-      "legacy_decrypt_refusal": "00 4E FF",
-      "reinitialize_refusal": "FF 4F",
-      "map_change": {
-        "assumption": "The raw geometry is unchanged. Only the stored map byte reproduces the recorded identity. The owner authorizes confirmation after the prepare reply.",
-        "current_map": "E1",
-        "stored_map": "E4",
-        "diagnostic_reply": "00 4E FF 02 E4",
-        "reinitialize_prepare": "00 4F 00 02 E4",
-        "reinitialize_prepare_ack": "00 4F 00 11 22 33 44 55 66 77 88",
-        "reinitialize_confirm": "00 4F 01 11 22 33 44 55 66 77 88",
-        "reinitialize_confirm_ack": "00 4F 01"
-      }
-    }
-  },
   "fixture": {
     "qualification": "test-only transport fixture",
     "preset": "Firmware_Unified/panels/generated/drive_presets.json",
@@ -88,13 +64,8 @@
     "zlib_level_6_window_bits_9": "18 95 ED C1 31 01 00 00 08 03 A0 95 B4 A4 29 8D E1 0E 20 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 80 7F 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 05 16 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 0A 1C B5 5B C4 A3"
   },
   "wire": {
-    "arm": "00 4A 02 01",
-    "arm_ack": "00 4A 02 01 03",
     "config_read": "00 40",
     "config_read_reply_prefix": "00 40",
-    "start_compressed": "00 85 01 00 21 02 03 00 BD 00 00 0C DA 8D 35",
-    "start_plain": "00 85 01 00 20 02 03 0C DA 8D 35",
-    "start_ack": "00 85 01 03 7F",
     "data_prefix": "00 71",
     "data_ack": "00 71",
     "end": "00 72 00",
@@ -103,18 +74,26 @@
     "commit_failed": "00 74",
     "list_request": "00 48 02",
     "list_tail_page": "00 48 03 02 FC 0C DA 8D 35 03 F8 00 00 00 00 04 F8 00 00 00 00",
-    "head_detail_query": "00 4E 02",
-    "head_detail": "00 4E 02 FC 01 02 01 03 0A 00 0C DA 8D 35 FC D9 02 9A 14 1D",
-    "member_detail_query": "00 4E 03",
-    "member_detail": "00 4E 03 F8 02 02 01 03 0A 00 0C DA 8D 35 FC D9 02 9A 14 1D",
     "queue_member": "00 4B 03",
     "queue_member_refusal": "FF 4B",
     "queue_head": "00 4B 02",
-    "queue_head_ack": "00 4B 02",
-    "reservation_detail_query": "00 4E 02",
-    "reservation_detail": "00 4E 02 00 00 02 01 03 0A 07 00 00 00 00 FC D9 02 9A 7F 7F",
-    "restart_arm": "00 4A 02 01 01",
-    "restart_arm_ack": "00 4A 02 01 03 01"
+    "queue_head_ack": "00 4B 02"
+  },
+  "store_nested": {
+    "framing": {
+      "start_compressed": "STORE WRITE_START request [start_cmd:2 BE][start_body]",
+      "start_plain": "STORE WRITE_START request [start_cmd:2 BE][start_body]",
+      "start_ack": "STORE WRITE_START ACK [start_cmd:2 BE][start_ack_body]",
+      "head_detail": "STORE SLOT_DETAIL ACK [detail:18]",
+      "member_detail": "STORE SLOT_DETAIL ACK [detail:18]",
+      "reservation_detail": "STORE SLOT_DETAIL ACK [detail:18]"
+    },
+    "start_compressed": "00 85 01 00 21 02 03 00 BD 00 00 0C DA 8D 35",
+    "start_plain": "00 85 01 00 20 02 03 0C DA 8D 35",
+    "start_ack": "00 85 01 03 7F",
+    "head_detail": "02 FC 01 02 01 03 0A 00 0C DA 8D 35 FC D9 02 9A 14 1D",
+    "member_detail": "03 F8 02 02 01 03 0A 00 0C DA 8D 35 FC D9 02 9A 14 1D",
+    "reservation_detail": "02 00 00 02 01 03 0A 07 00 00 00 00 FC D9 02 9A 7F 7F"
   },
   "raw_headers_in_member_order": [
     "4F 44 4D 31 FC 0A 03 00 A8 00 80 01 00 3F 00 00 0C DA 8D 35 FC D9 02 9A 02 01 00 00 C2 71 BE 9A",
@@ -129,15 +108,7 @@
     "reservation_header": "4F 44 50 32 A8 00 80 01 00 00 00 00 03 00 00 00 00 00 E4 02 00 00 00 00 01 03 0A 00 00 3F 00 00 FC D9 02 9A D5 06 6D FE"
   },
   "negative": {
-    "named_refusals": {
-      "malformed_preload": "FF 4A",
-      "arm_conflict_drive": "FF 85 0B 01",
-      "arm_conflict_direct": "FF 70 0A 00",
-      "arm_conflict_pipe": "FF 80 0A 00"
-    },
     "host_ack_reject_by_expected_reply": {
-      "arm_ack": "00 4A 02",
-      "restart_arm_ack": "00 4A 02 01 03",
       "start_ack": "00 85 01 03 7F 00",
       "data_ack": "00 72",
       "end_ack": "00 72 00 73",
@@ -176,6 +147,7 @@
       "changed_k_with_valid_crc": "4F 44 50 32 A8 00 80 01 00 00 00 00 03 00 00 00 00 00 E4 02 00 00 00 00 01 03 0A 00 00 3F 00 00 FD D9 02 9A B0 61 D1 46",
       "committed_header": "4F 44 46 32 A8 00 80 01 00 00 00 00 03 00 00 00 00 00 E4 00 0C DA 8D 35 01 03 0A 00 00 3F 00 00 FC D9 02 9A D7 12 06 FA"
     },
+    "start_framing": "start entries are STORE WRITE_START [start_cmd:2 BE][start_body] fields",
     "start_rejected_without_streaming": "00 85 01 00 21 02 03 00 BD 00 00 0C DA 8D 35",
     "same_length_payload_change": {
       "byte_offset": 16128,

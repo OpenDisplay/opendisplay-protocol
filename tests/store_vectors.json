@@ -11,7 +11,10 @@
     "raw_after_sd_erase_attempt": "00 48 02 00 FC 40 30 20 10 01 FF 00 00 00 00",
     "erase_all_ack": "00 49 FF",
     "legacy_decrypt_refusal": "00 49 FF",
-    "verify_erase_list": "00 48 02 00 FF 00 00 00 00 01 FF 00 00 00 00"
+    "verify_erase_list": "00 48 02 00 FF 00 00 00 00 01 FF 00 00 00 00",
+    "adopted_erase_all_unowned": "00 49 FE",
+    "adopted_preload_arm_request": "00 4A 00",
+    "adopted_preload_arm_unowned": "00 4A FE"
   },
   "downgrade": {
     "ident_reply": "00 46 0D 01 00",
@@ -385,7 +388,6 @@
   },
   "ownership_marks": {
     "device": "49 A4 C1 38 12 34 56 00 00 00 00 00 00 00 00 00",
-    "earlier_reset": "0B 1C 2D 3E 4F 50 61 72",
     "raw": {
       "medium": "E4 60 0B 00 01 02 03 04 05 06 07 08 85 60 15 00",
       "prefix": "49 44 49 53 02 F0 00 00 00 10 00 00 44 33 22 11 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
@@ -411,13 +413,6 @@
         "nonce": "81 92 A3 B4 C5 D6 E7 F8",
         "medium": "sd",
         "bytes": "4F 44 4F 57 01 01 00 00 49 A4 C1 38 12 34 56 00 00 00 00 00 00 00 00 00 81 92 A3 B4 C5 D6 E7 F8 03 53 44 53 44 33 32 47 80 12 34 56 78 01 4A F1 F1 D4 45 71 00 00 00 00 00 00 00 00 B2 5E 01 CE"
-      },
-      "sd_resetting": {
-        "kind": 2,
-        "nonce": "17 28 39 4A 5B 6C 7D 8E",
-        "medium": "sd",
-        "reset": "C3 D4 E5 F6 07 18 29 3A",
-        "bytes": "4F 44 4F 57 01 02 00 00 49 A4 C1 38 12 34 56 00 00 00 00 00 00 00 00 00 17 28 39 4A 5B 6C 7D 8E 03 53 44 53 44 33 32 47 80 12 34 56 78 01 4A F1 F1 D4 45 71 C3 D4 E5 F6 07 18 29 3A 3A 99 F2 5D"
       }
     }
   }

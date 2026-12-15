@@ -67,6 +67,8 @@
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
  *   Unreleased (since 2.20)
+ *     - Doc: 0xB4 rules 8-9 no longer mention named PRELOAD, which
+ *       opendisplay_protocol.h withdrew with 0x004E and 0x004F.
  *     - Doc: use stored multi-pass playback and multi-pass image storage
  *       in controller and slot descriptions. Named PRELOAD refers to the
  *       command form that carries an explicit mode.
@@ -1969,19 +1971,17 @@ OD_STATIC_ASSERT(sizeof(struct DisplayPanelHead) == 13, "DisplayPanelHead wire s
  *     0xB3) 0xB4 and 0xB5 are ignored.
  *  8. CMD_CONFIG_READ returns the stored bytes. Slot detail for a multi-pass
  *     image can report controller identification pending or failed, or a
- *     mode fingerprint bound to the selected drive set. Named PRELOAD can
- *     report an identification refusal. There is no host selection of the
- *     controller or standalone probe command. Hosts read host-facing mode
- *     metadata from unwrapped records.
+ *     mode fingerprint bound to the selected drive set. There is no host
+ *     selection of the controller or standalone probe command. Hosts read
+ *     host-facing mode metadata from unwrapped records.
  *  9. A load to drive the panel may bind and probe as specified above. A
  *     target with qualified stored multi-pass playback may also identify the
  *     controller in bounded deferred display service or in preparation for
  *     an eligible action pick. See opendisplay_protocol.h SECTION 12.5.
  *     Command handlers and metadata lookups perform no probe or panel
- *     power-up. An otherwise admissible named PRELOAD or explicit
- *     CMD_FLASH_DISPLAY refused solely for pending identification may
- *     request deferred service. START, INFO, LIST and detail cannot request
- *     it. Readers of fields made equal by rule 2 and the WRITERS rule can
+ *     power-up. An otherwise admissible explicit CMD_FLASH_DISPLAY
+ *     refused solely for pending identification may request deferred
+ *     service. START, INFO, LIST and detail cannot request it. Readers of fields made equal by rule 2 and the WRITERS rule can
  *     use the default set without identification.
  *
  * HOSTS read the default set only: modes, palettes and limits come from the

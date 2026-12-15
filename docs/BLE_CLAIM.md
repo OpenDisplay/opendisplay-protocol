@@ -34,8 +34,10 @@ unlock before the picker opens.
    returning the first applicable refusal in this order. Locked takes
    priority over checking ownership, followed by already claimed, busy,
    missing configuration, unusable configuration and rate limited.
-3. On refusal, end that selection and show the reason. Refresh busy status
-   once per second and rate limits at countdown expiry. During ownership
+3. On refusal, end that selection and show the reason. While availability is
+   visible, send Discover once per second if the display is busy or if a
+   claimed display temporarily cannot authenticate. Refresh rate limits
+   at countdown expiry. During ownership
    checks wait for the correlated Recovery Update. A failed check requires
    an explicit new read. Once eligible, offer in-app reselection without
    reopening the system chooser. Never start on a timer.
@@ -69,7 +71,9 @@ bytes, even with a larger MTU. The ten-byte header carries `00 59`, kind,
 fragment, a 32-bit serial T and a 16-bit submission ID S. T and S are
 little-endian. Each fragment carries up to ten payload bytes. The largest
 payload, the display's attempt number and 65-byte share, takes seven frames
-and fits the 82-byte body budget. Keep claim and SEC2 reassembly separate.
+and fits the 82-byte body budget. Claim and SEC2 can reuse one 82-byte
+reassembly buffer. Give SEC2 exclusive ownership before reassembling the
+reserved HELLO.
 
 Discover and Start take fresh increasing serials per connection. Bind each
 fragment to the connection instance, transaction, submission, kind and
@@ -147,7 +151,7 @@ link while preserving the session's authentication lifetime.
 | Host and firmware | Expected behavior for a new claim |
 |---|---|
 | Both support claim 1 | Use the three actions above. |
-| Legacy host, updated firmware | The host may ask for a power cycle or report an unknown error. Update the host. Every legacy BLE `0x0055` fragment gets `FF 55 sub 11` before drawing or spending a Start, including Abort and Exit. |
+| Legacy host, updated firmware | The host may ask for a power cycle or report an unknown error. Update the host. Each legacy BLE `0x0055` fragment reaching claim dispatch, including Abort and Exit, gets `FF 55 sub 11` before drawing or spending a Start. Use `sub=00` if absent. |
 | Updated host, legacy firmware | Report that compatible firmware is required before Start. Claiming is unavailable if the target has no compatible build. Never fall back to legacy proof. |
 | Both legacy | Existing release behavior continues. |
 

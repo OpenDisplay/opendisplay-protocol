@@ -19,9 +19,9 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.20  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.21  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
- *   LAST CHANGED        2026-12-14
+ *   LAST CHANGED        2026-12-15
  *
  *   The two version schemes carried here are DISTINCT (see §6 Q2 of the plan):
  *     - OD_STRUCTS_VERSION_* : documents this spec file, like protocol.h's
@@ -66,7 +66,11 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.20)
+ *   Unreleased (since 2.21)
+ *
+ *   2.21 (2026-12-15)  -- BLE claim
+ *     - MINOR: add the BLE claim fragment header and payloads for
+ *       CMD_BLE_CLAIM. No config format change.
  *     - Doc: 0xB4 rules 8-9 no longer mention named PRELOAD, which
  *       opendisplay_protocol.h withdrew with 0x004E and 0x004F.
  *     - Doc: use stored multi-pass playback and multi-pass image storage
@@ -618,8 +622,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       20u
-#define OD_STRUCTS_VERSION_STR         "2.20"
+#define OD_STRUCTS_VERSION_MINOR       21u
+#define OD_STRUCTS_VERSION_STR         "2.21"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -2516,5 +2520,159 @@ struct MsdAdvertisement {
     uint8_t  status;             /**< @bits MsdStatusBits @doc "status flags + battery voltage MSB + main-loop counter nibble." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct MsdAdvertisement) == 16, "MsdAdvertisement wire size");
+
+/* BLE claim (protocol SECTION 15). Every fragment carries a complete header.
+ * Payload structs describe concatenated chunks. Cancel, ReadinessQuery and
+ * CleanupFailed each consist of one header alone. */
+/** @struct BleClaimHeader  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Header repeated on each BLE claim fragment." */
+struct BleClaimHeader {
+    uint8_t  prefix[2];           /**< @doc "Opcode BE or ACK and echo, always 00 59." */
+    uint8_t  kind;                /**< @doc "OD_BLE_CLAIM_KIND_*." */
+    uint8_t  fragment;            /**< @doc "Low seven bits index, high bit LAST." */
+    uint32_t transaction;         /**< @endian le @doc "Nonzero request serial T. Rejected echoes T even if zero." */
+    uint16_t submission;          /**< @endian le @doc "Submission ID S, zero for controls except Rejected." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimHeader) == 10, "BleClaimHeader wire size");
+
+/** @struct BleClaimDiscover  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x01 Discover payload." */
+struct BleClaimDiscover {
+    uint8_t  version;             /**< @doc "Claim version 1." */
+    uint8_t  suite;               /**< @doc "Suite 1." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimDiscover) == 2, "BleClaimDiscover wire size");
+
+/** @struct BleClaimStatus  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x81 Status payload." */
+struct BleClaimStatus {
+    uint8_t  version;             /**< @doc "Claim version 1." */
+    uint8_t  suite;               /**< @doc "Suite 1." */
+    uint8_t  uid[8];              /**< @doc "Full SEC_STATUS identity." */
+    uint8_t  reason;              /**< @doc "OD_BLE_CLAIM_REASON_*." */
+    uint16_t wait_s;              /**< @endian le @doc "Remaining admission delay rounded up in seconds." */
+    uint8_t  auth;                /**< @doc "OD_BLE_CLAIM_AUTH_*." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimStatus) == 14, "BleClaimStatus wire size");
+
+/** @struct BleClaimStart  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x02 Start payload." */
+struct BleClaimStart {
+    uint8_t  version;             /**< @doc "Claim version 1." */
+    uint8_t  suite;               /**< @doc "Suite 1." */
+    uint8_t  host_nonce[8];       /**< @doc "Fresh random H." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimStart) == 10, "BleClaimStart wire size");
+
+/** @struct BleClaimAccepted  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x82 Accepted payload." */
+struct BleClaimAccepted {
+    uint16_t draw_ms;             /**< @endian le @doc "Declared drawing bound, 1..60000 ms." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimAccepted) == 2, "BleClaimAccepted wire size");
+
+/** @struct BleClaimRefused  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x83 Refused payload." */
+struct BleClaimRefused {
+    uint8_t  reason;              /**< @doc "OD_BLE_CLAIM_REASON_* except ELIGIBLE." */
+    uint16_t wait_s;              /**< @endian le @doc "Remaining admission delay rounded up in seconds." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimRefused) == 3, "BleClaimRefused wire size");
+
+/** @struct BleClaimReady  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x84 Ready payload." */
+struct BleClaimReady {
+    uint8_t  display_nonce[16];   /**< @doc "Fresh random D." */
+    uint32_t remaining_ms;        /**< @endian le @doc "Remaining entry time at first Ready handoff, 1..120000 ms." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimReady) == 20, "BleClaimReady wire size");
+
+/** @struct BleClaimShareA  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x03 ShareA payload." */
+struct BleClaimShareA {
+    uint8_t  point[65];           /**< @doc "Uncompressed P-256 share." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimShareA) == 65, "BleClaimShareA wire size");
+
+/** @struct BleClaimShareB  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x85 ShareB payload." */
+struct BleClaimShareB {
+    uint8_t  attempt;             /**< @doc "Device attempt a, 1..3." */
+    uint8_t  point[65];           /**< @doc "Uncompressed P-256 share." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimShareB) == 66, "BleClaimShareB wire size");
+
+/** @struct BleClaimConfirmA  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x04 ConfirmA payload." */
+struct BleClaimConfirmA {
+    uint8_t  proof[32];           /**< @doc "Full confirmation MAC." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimConfirmA) == 32, "BleClaimConfirmA wire size");
+
+/** @struct BleClaimConfirmB  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x86 ConfirmB payload." */
+struct BleClaimConfirmB {
+    uint8_t  attempt;             /**< @doc "Device attempt a, 1..3." */
+    uint8_t  proof[32];           /**< @doc "Full confirmation MAC." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimConfirmB) == 33, "BleClaimConfirmB wire size");
+
+/** @struct BleClaimMismatch  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x87 Mismatch payload." */
+struct BleClaimMismatch {
+    uint8_t  attempt;             /**< @doc "Device attempt a, 1 or 2. Third mismatch sends End 05." */
+    uint8_t  left;                /**< @doc "Remaining attempts, left = 3 - a." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimMismatch) == 2, "BleClaimMismatch wire size");
+
+/** @struct BleClaimCommit  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x06 Commit payload." */
+struct BleClaimCommit {
+    uint8_t  attempt;             /**< @doc "Device attempt a, 1..3." */
+    uint8_t  action;              /**< @doc "Install (1)." */
+    uint8_t  tag[32];             /**< @doc "Full message MAC." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimCommit) == 34, "BleClaimCommit wire size");
+
+/** @struct BleClaimReceipt  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x88 Receipt payload." */
+struct BleClaimReceipt {
+    uint8_t  attempt;             /**< @doc "Device attempt a, 1..3." */
+    uint8_t  outcome;             /**< @doc "Durable (1)." */
+    uint8_t  tag[32];             /**< @doc "Full message MAC." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimReceipt) == 34, "BleClaimReceipt wire size");
+
+/** @struct BleClaimReadiness  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x89 Readiness payload." */
+struct BleClaimReadiness {
+    uint8_t  auth;                /**< @doc "OD_BLE_CLAIM_AUTH_*." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimReadiness) == 1, "BleClaimReadiness wire size");
+
+/** @struct BleClaimEnd  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x8A End payload." */
+struct BleClaimEnd {
+    uint8_t  cause;               /**< @doc "OD_BLE_CLAIM_END_*." */
+    uint16_t wait_s;              /**< @endian le @doc "Remaining admission delay rounded up in seconds." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimEnd) == 3, "BleClaimEnd wire size");
+
+/** @struct BleClaimRecoveryUpdate  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x8C RecoveryUpdate payload." */
+struct BleClaimRecoveryUpdate {
+    uint8_t  reason;              /**< @doc "OD_BLE_CLAIM_REASON_*." */
+    uint16_t wait_s;              /**< @endian le @doc "Remaining admission delay rounded up in seconds." */
+    uint8_t  auth;                /**< @doc "OD_BLE_CLAIM_AUTH_*." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimRecoveryUpdate) == 4, "BleClaimRecoveryUpdate wire size");
+
+/** @struct BleClaimRejected  @message CMD_BLE_CLAIM  @endian le
+ *  @doc "Kind 0x8F Rejected payload." */
+struct BleClaimRejected {
+    uint8_t  request_kind;        /**< @doc "Rejected request kind." */
+    uint8_t  error;               /**< @doc "OD_BLE_CLAIM_ERROR_*." */
+} __attribute__((packed));
+OD_STATIC_ASSERT(sizeof(struct BleClaimRejected) == 2, "BleClaimRejected wire size");
 
 #endif /* OPENDISPLAY_STRUCTS_H */

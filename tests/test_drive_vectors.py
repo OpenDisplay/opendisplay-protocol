@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify drive and named-storage interoperability vectors against the generated mirrors."""
+"""Verify drive and multi-pass storage interoperability vectors against the generated mirrors."""
 
 import argparse
 import json
@@ -109,9 +109,9 @@ class Fixture:
         return header + size + struct.pack("<I", self.digest)
 
     def detail(self, index, state, role, availability, digest, bounds):
-        prefix = reply(protocol.RESP_FLASH_SLOT_DETAIL, index, state, role, HEAD,
-                       MODE, self.passes, self.scheme, availability)
-        return prefix + struct.pack("<IIbb", digest, self.key, *bounds)
+        """The 18-byte STORE SLOT_DETAIL detail (SECTION 13.1)."""
+        return struct.pack("<8BIIbb", index, state, role, HEAD, MODE, self.passes, self.scheme,
+                           availability, digest, self.key, *bounds)
 
     def raw_header(self, part):
         return with_crc(b"ODM1" + struct.pack(
@@ -136,7 +136,7 @@ class Fixture:
         if len(packet) != (15 if compressed else 11):
             raise ValueError("invalid named START size")
         if (head, mode, passes) != (HEAD, MODE, self.passes):
-            raise ValueError("START conflicts with the arm or pass count")
+            raise ValueError("START conflicts with the head, mode or pass count")
         if compressed:
             declared, = struct.unpack_from("<I", packet, 7)
             if declared != self.total or not streaming:
@@ -180,19 +180,15 @@ class Fixture:
 
     def check_ack(self, name, reply):
         if reply != self.exchange()[name]:
-            raise ValueError("wrong named transfer reply")
+            raise ValueError("wrong transfer reply")
 
     def exchange(self):
-        arm = command(protocol.CMD_FLASH_PRELOAD, HEAD, MODE)
         bounds = self.sensor_low, self.sensor_high
         display = protocol.CMD_FLASH_DISPLAY
-        detail = protocol.CMD_FLASH_SLOT_DETAIL
         records = struct.pack("<BBI", HEAD, VALID, self.digest)
         for index in range(HEAD + 1, HEAD + self.passes):
             records += struct.pack("<BBI", index, MEMBER, 0)
         return {
-            "arm": arm,
-            "arm_ack": reply(protocol.RESP_FLASH_PRELOAD, HEAD, MODE, self.passes),
             "config_read": command(protocol.CMD_CONFIG_READ),
             "config_read_reply_prefix": reply(protocol.RESP_CONFIG_READ),
             "start_compressed": self.start(compressed=True),
@@ -206,18 +202,13 @@ class Fixture:
             "commit_failed": reply(protocol.RESP_DIRECT_WRITE_REFRESH_TIMEOUT),
             "list_request": command(protocol.CMD_FLASH_LIST, HEAD),
             "list_tail_page": reply(protocol.RESP_FLASH_LIST, self.passes) + records,
-            "head_detail_query": command(detail, HEAD),
             "head_detail": self.detail(HEAD, VALID, 1, 0, self.digest, bounds),
-            "member_detail_query": command(detail, HEAD + 1),
             "member_detail": self.detail(HEAD + 1, MEMBER, 2, 0, self.digest, bounds),
             "queue_member": command(display, HEAD + 1),
             "queue_member_refusal": nack(protocol.RESP_FLASH_DISPLAY),
             "queue_head": command(display, HEAD),
             "queue_head_ack": reply(protocol.RESP_FLASH_DISPLAY, HEAD),
-            "reservation_detail_query": command(detail, HEAD),
             "reservation_detail": self.detail(HEAD, BAD, 0, 7, 0, (0x7F, 0x7F)),
-            "restart_arm": arm + b"\x01",
-            "restart_arm_ack": reply(protocol.RESP_FLASH_PRELOAD, HEAD, MODE, self.passes, 1),
         }
 
 
@@ -237,76 +228,6 @@ def live_errors():
         "end_execution_fault": nack(protocol.RESP_DIRECT_WRITE_END_ACK),
         "end_refresh_timeout": reply(protocol.RESP_DIRECT_WRITE_REFRESH_TIMEOUT),
         "end_success": reply(protocol.RESP_DIRECT_WRITE_REFRESH_SUCCESS),
-    }
-
-
-def standalone_transactions():
-    detail = protocol.RESP_FLASH_SLOT_DETAIL
-    reinit = protocol.CMD_FLASH_REINITIALIZE
-    reinit_echo = protocol.RESP_FLASH_REINITIALIZE
-    token = bytes.fromhex("11 22 33 44 55 66 77 88")
-    current_map = 0xE1
-    stored_map = 0xE4
-    return {
-        "identification_pending": {
-            "assumption": (
-                "The configured display candidate (0xB4) requires identification. At least one "
-                "qualified set for M=1 passes the destination and resource checks."
-            ),
-            **encode_hex({
-                "request": command(protocol.CMD_FLASH_PRELOAD, 2, 1),
-                "reply": nack(protocol.RESP_FLASH_PRELOAD, 2, 1, 1),
-            }),
-        },
-        "raw_recovery": {
-            **encode_hex({
-                "diagnostic_query": command(protocol.CMD_FLASH_SLOT_DETAIL, 0xFF),
-                "read_failure": reply(detail, 0xFF, 4, 1),
-                "unknown_version": reply(detail, 0xFF, 8, 0x7E),
-                "legacy_decrypt_refusal": reply(detail, 0xFF),
-                "reinitialize_refusal": nack(reinit_echo),
-            }),
-            "map_change": {
-                "assumption": (
-                    "The raw geometry is unchanged. Only the stored map byte reproduces the "
-                    "recorded identity. The owner authorizes confirmation after the prepare reply."
-                ),
-                "current_map": f"{current_map:02X}",
-                "stored_map": f"{stored_map:02X}",
-                **encode_hex({
-                    "diagnostic_reply": reply(detail, 0xFF, 2, stored_map),
-                    "reinitialize_prepare": command(reinit, 0, 2, stored_map),
-                    "reinitialize_prepare_ack": reply(reinit_echo, 0) + token,
-                    "reinitialize_confirm": command(reinit, 1) + token,
-                    "reinitialize_confirm_ack": reply(reinit_echo, 1),
-                }),
-            },
-        },
-    }
-
-
-def decode_diagnostic(packet):
-    prefix = reply(protocol.RESP_FLASH_SLOT_DETAIL, 0xFF)
-    if len(packet) != 5 or packet[:3] != prefix:
-        raise ValueError("invalid diagnostic framing")
-    reason, argument = packet[3:]
-    if (
-        (reason in (0, 1, 3, 5, 6, 7) and argument == 0)
-        or reason == 2
-        or (reason == 4 and 1 <= argument <= 5)
-        or (reason == 8 and argument not in (1, 2, 0xFF))
-    ):
-        return reason, argument
-    raise ValueError("invalid diagnostic reason or argument")
-
-
-def named_refusals():
-    return {
-        "malformed_preload": nack(protocol.RESP_FLASH_PRELOAD),
-        "arm_conflict_drive": nack(protocol.RESP_DRIVE_WRITE_START,
-                                   protocol.OD_ERR_DRIVE_STORE_REFUSED, MODE),
-        "arm_conflict_direct": nack(protocol.RESP_DIRECT_WRITE_START_ACK, protocol.OD_ERR_STORE_FAILED, 0),
-        "arm_conflict_pipe": nack(protocol.CMD_PIPE_WRITE_START & 0xFF, protocol.OD_ERR_STORE_FAILED, 0),
     }
 
 
@@ -363,8 +284,6 @@ def negative_reservations(fixture):
 def negative_acks(fixture):
     wire = fixture.exchange()
     return {
-        "arm_ack": wire["arm"][:3],
-        "restart_arm_ack": wire["arm_ack"],
         "start_ack": wire["start_ack"] + b"\x00",
         "data_ack": wire["end_ack"],
         "end_ack": wire["end_ack"] + wire["completed"],
@@ -372,15 +291,27 @@ def negative_acks(fixture):
     }
 
 
+# Field bytes carried inside CMD_STORE (0x0058) frames (SECTION 13.3), not wire frames.
+NESTED_FRAMING = {
+    "start_compressed": "STORE WRITE_START request [start_cmd:2 BE][start_body]",
+    "start_plain": "STORE WRITE_START request [start_cmd:2 BE][start_body]",
+    "start_ack": "STORE WRITE_START ACK [start_cmd:2 BE][start_ack_body]",
+    "head_detail": "STORE SLOT_DETAIL ACK [detail:18]",
+    "member_detail": "STORE SLOT_DETAIL ACK [detail:18]",
+    "reservation_detail": "STORE SLOT_DETAIL ACK [detail:18]",
+}
+
+
 def encode_hex(items):
     return {name: data.hex(" ").upper() for name, data in items.items()}
 
 
 def make_vectors(fixture):
-    wire = encode_hex(fixture.exchange())
+    exchange = encode_hex(fixture.exchange())
+    wire = {name: data for name, data in exchange.items() if name not in NESTED_FRAMING}
+    nested = {name: data for name, data in exchange.items() if name in NESTED_FRAMING}
     return {
         "live_drive_2_12": encode_hex(live_errors()),
-        "standalone_transactions": standalone_transactions(),
         "fixture": {
             "qualification": "test-only transport fixture",
             "preset": "Firmware_Unified/panels/generated/drive_presets.json",
@@ -411,6 +342,7 @@ def make_vectors(fixture):
             ENCODED_FIELD: fixture.compressed.hex(" ").upper(),
         },
         "wire": wire,
+        "store_nested": {"framing": NESTED_FRAMING, **nested},
         "raw_headers_in_member_order": [
             fixture.raw_header(part).hex(" ").upper() for part in range(fixture.passes)
         ],
@@ -424,12 +356,12 @@ def make_vectors(fixture):
             }),
         },
         "negative": {
-            "named_refusals": encode_hex(named_refusals()),
             "host_ack_reject_by_expected_reply": encode_hex(negative_acks(fixture)),
             "named_start_reject": encode_hex(negative_starts(fixture)),
             "compressed_data_reject": encode_hex(negative_streams(fixture)),
             "reservation_header_reject": encode_hex(negative_reservations(fixture)),
-            "start_rejected_without_streaming": wire["start_compressed"],
+            "start_framing": "start entries are STORE WRITE_START [start_cmd:2 BE][start_body] fields",
+            "start_rejected_without_streaming": nested["start_compressed"],
             "same_length_payload_change": {
                 "byte_offset": fixture.frame_size,
                 "hex_byte": "00",
@@ -521,7 +453,8 @@ class TestDriveVectors(unittest.TestCase):
         for name, invalid in self.saved["negative"]["host_ack_reject_by_expected_reply"].items():
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.fixture.check_ack(name, bytes.fromhex(invalid))
-            self.fixture.check_ack(name, bytes.fromhex(self.saved["wire"][name]))
+            frames = self.saved["store_nested"] if name in NESTED_FRAMING else self.saved["wire"]
+            self.fixture.check_ack(name, bytes.fromhex(frames[name]))
 
     def test_reject_bad_start(self):
         f = self.fixture
@@ -531,7 +464,7 @@ class TestDriveVectors(unittest.TestCase):
                 f.decode_start(bytes.fromhex(packet))
         with self.assertRaises(ValueError):
             f.decode_start(bytes.fromhex(negative["start_rejected_without_streaming"]), streaming=False)
-        plain = bytes.fromhex(self.saved["wire"]["start_plain"])
+        plain = bytes.fromhex(self.saved["store_nested"]["start_plain"])
         self.assertEqual(f.decode_start(plain, streaming=False), (False, f.digest))
         self.assertEqual(f.decode_start(plain[:-4] + bytes(4)), (False, 0))
 
@@ -547,7 +480,7 @@ class TestDriveVectors(unittest.TestCase):
         altered = replace_byte(f.payload, change["byte_offset"], int(change["hex_byte"], 16))
         for compression, data in (("plain", altered), ("compressed", encode_zlib(altered))):
             with self.subTest(compression=compression):
-                start = bytes.fromhex(self.saved["wire"][f"start_{compression}"])
+                start = bytes.fromhex(self.saved["store_nested"][f"start_{compression}"])
                 self.assertEqual(f.finish(start, data), bytes.fromhex(change["completion"]))
 
     def test_reject_bad_reservation(self):
@@ -561,25 +494,6 @@ class TestDriveVectors(unittest.TestCase):
             f.restart_offset(negative["restart_rejected_if_path"], reserved_file)
         with self.assertRaises(ValueError):
             f.restart_offset(CARD_PATH, reserved_file[:negative["restart_rejected_if_file_bytes"]])
-
-    def test_diagnostic_rejects_legacy_refusal_and_malformed_replies(self):
-        recovery = self.saved["standalone_transactions"]["raw_recovery"]
-        map_change = recovery["map_change"]
-        current_map = int(map_change["current_map"], 16)
-        stored_map = int(map_change["stored_map"], 16)
-        self.assertNotEqual(current_map, stored_map)
-        expected = {
-            map_change["diagnostic_reply"]: (2, stored_map),
-            recovery["read_failure"]: (4, 1),
-            recovery["unknown_version"]: (8, 0x7E),
-        }
-        for packet, fields in expected.items():
-            with self.subTest(packet=packet):
-                self.assertEqual(decode_diagnostic(bytes.fromhex(packet)), fields)
-        legacy = recovery["legacy_decrypt_refusal"]
-        for packet in (legacy, legacy + " 02", legacy + " 00 01", legacy + " 08 01"):
-            with self.subTest(packet=packet), self.assertRaises(ValueError):
-                decode_diagnostic(bytes.fromhex(packet))
 
     def test_fingerprint_binds_referenced_bytes_only(self):
         f = self.fixture

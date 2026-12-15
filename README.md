@@ -85,6 +85,31 @@ agents can parse it:
    generated Python uses flat constants, not one `IntEnum` — an enum would alias
    duplicate values and erase a name.
 
+## BLE claim compatibility
+
+Use protocol **3.0** and structures **2.21** together for new claims. Section 15
+defines direct BLE claim 01/01. SEC2 stays at 02. READ_IDENT retains its 2.x
+feature levels through 15. Firmware should compare its implemented level to
+`OD_IDENT_PROTO_MINOR_MAX` independently of the spec version.
+
+The following versions are reserved candidate floors only. Firmware 4.0.0,
+Python API and CLIs 9.0.0, browser toolbox 2.0.0 and Home Assistant 5.0.0
+with qualified Python still require qualification. Require a qualified build
+on both sides and matching discovery. Existing owners keep ordinary SEC2
+authentication.
+
+Update both sides before creating an owner. A new host cannot claim older
+firmware. An old host may stop at a gesture prompt or receive unsupported
+on 0x0055 from new firmware. Older pairs keep their original behavior.
+Never downgrade, reset or retry the legacy flow to work around incompatibility.
+
+Run `python3 tests/test_ble_claim_vectors.py` to check the
+[public fixtures](tests/ble_claim_vectors.json), including the
+[RFC 9382 Appendix B](https://www.rfc-editor.org/rfc/rfc9382.html#appendix-B)
+primitive. Pin both the fixtures and the [credential cases](tests/ble_claim_credentials.json)
+by repository commit. Run the latter against each host's durable store.
+The protocol checks validate synthetic records only.
+
 ## Versioning
 
 `OD_PROTOCOL_VERSION` is `MAJOR.MINOR`, describes the spec in the header, and is

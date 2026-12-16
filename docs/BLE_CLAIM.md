@@ -27,8 +27,8 @@ unlock before the picker opens.
 
 1. Read `SEC_STATUS` (`0x0054`) and send `Discover` on `BLE_CLAIM` (`0x0059`).
    Check SEC2 version 2, claim version 1, suite 1 and identical eight-byte
-   UIDs. The `READ_IDENT` feature level `proto_minor` retains its ceiling of
-   15 across the change to protocol 3.0. Use Discover to detect claim support.
+   UIDs. The `READ_IDENT` feature level `proto_minor` has a ceiling of 10
+   independent of protocol 3.0. Use Discover to detect claim support.
 2. Show eligibility. Only an explicit selection authorizes one Start.
    Discovery and status are advisory. The display checks again at Start,
    returning the first applicable refusal in this order. Locked takes

@@ -653,15 +653,16 @@ class TestStoreVectors(unittest.TestCase):
     def test_discovery_requires_revision_and_valid_admitted_reply(self):
         case = self.vectors["exchanges"]["inventory_page"]
         request, ack = packet(case["request"]), packet(case["reply"])
-        self.assertTrue(discover_store(14, request, ack))
-        self.assertTrue(discover_store(14, request, packet(
-            self.vectors["exchanges"]["empty_inventory"]["reply"])))
-        self.assertFalse(discover_store(13, request, ack))
-        self.assertFalse(discover_store(14, request, None))
-        self.assertFalse(discover_store(14, request, b"\xff\x58"))
-        self.assertFalse(discover_store(14, request, b"\x00\x58\xfe"))
+        self.assertEqual(protocol.OD_STORE_PROTO_MINOR, 10)
+        empty = packet(self.vectors["exchanges"]["empty_inventory"]["reply"])
+        for reply in (ack, empty):
+            self.assertTrue(discover_store(10, request, reply))
+            self.assertFalse(discover_store(9, request, reply))
+        self.assertFalse(discover_store(10, request, None))
+        self.assertFalse(discover_store(10, request, b"\xff\x58"))
+        self.assertFalse(discover_store(10, request, b"\x00\x58\xfe"))
         with self.assertRaises(ValueError):
-            discover_store(14, request, ack[:-1])
+            discover_store(10, request, ack[:-1])
 
     def test_authorization_and_continuity_refusals(self):
         exercised_codes = set()
@@ -1099,7 +1100,7 @@ class TestStoreVectors(unittest.TestCase):
         downgrade = self.vectors["downgrade"]
         ident = packet(downgrade["ident_reply"])
         self.assertEqual(ident[:2], bytes((protocol.RESP_ACK, protocol.RESP_READ_IDENT)))
-        self.assertEqual(ident[2], 13)
+        self.assertEqual(ident[2], 9)
         request = packet(self.vectors["exchanges"]["inventory_page"]["request"])
         probe_reply = packet(downgrade["admitted_store_probe_reply"])
         self.assertFalse(discover_store(ident[2], request, probe_reply))

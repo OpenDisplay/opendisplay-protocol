@@ -59,6 +59,10 @@
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
  *   Unreleased (since 3.0)
+ *     - READ_IDENT level 10 covers all applicable unreleased features
+ *       since level 9. This supersedes the interim levels 10 through 15
+ *       and ceiling of 15 below. Spec revisions and BLE claim discovery
+ *       are independent of this feature level.
  *
  *   3.0 (2026-12-15)  -- BLE claim
  *     - BREAKING: withdraw legacy claim on 0x0055. Use direct BLE
@@ -836,14 +840,11 @@
  *                          byte to detect BLE claim.
  *                          >= OD_STANDARD_PROTO_MINOR (9) also states that the
  *                          display conforms to the standard (SECTION 11);
- *            A report of 11 includes the applicable 2.11 requirements;
- *            12 also includes 2.12 (including live runtime error 0x0C);
- *            13 also includes applicable 2.13 requirements. Discover
- *            multi-pass image storage separately per 11.8. A report of 14
- *            also includes applicable 2.14 requirements. Discover qualified
- *            image stores separately per 11.8. A report of 15 also includes
- *            applicable 2.15 requirements. Discover SECTION 14 extensions
- *            separately per 11.8.
+ *            Level 10 requires all applicable behavior from spec revisions
+ *            2.10 through 2.15 as amended by 3.0, including SD and paging,
+ *            action and slideshow behavior, live drive error 0x0C, multi-pass
+ *            storage, STORE, ordered sources, bindings and action effect 8.
+ *            Level 10 alone grants no optional capability (SECTION 11.8).
  *            fw_target   = OD_IDENT_TARGET_* (which firmware family answers);
  *                          0x80 THIRD_PARTY = not OpenDisplay firmware, which
  *                          sends board_len 0 (SECTION 11.7);
@@ -3192,11 +3193,11 @@
  *   Pipe transfer        0x0080-0x0082 windowed upload         0x20 transmission_modes bit 4
  *   Partial update       0x0076                                0x20 partial_update_support != 0
  *   Drive modes          0x0085, packets 0xAE-0xB1, 0xB0       IDENT flag 0x01 CONFIG_DRIVEN
- *   Multi-pass image storage  2-8 pass images (12)           verified backend, below
- *   Qualified stores     per-store discovery and access (13)  IDENT >= 14 and STORE LIST ACK
- *   Ordered slideshow    owner order and navigation (14)      IDENT >= 15, STORE LIST cap SLIDESHOW
- *   Store bindings        board descriptor config (14.2)      IDENT >= 15, STORE LIST cap BINDINGS
- *   Qualified actions    explicit store slot (14.3)           IDENT >= 15, STORE LIST cap ACTION
+ *   Multi-pass image storage  2-8 pass images (12)           IDENT >= 10, LIST ACK and INFO per 13.1
+ *   Qualified stores     per-store discovery and access (13)  IDENT >= 10 and valid STORE LIST ACK
+ *   Ordered slideshow    owner order and navigation (14)      IDENT >= 10, STORE LIST cap SLIDESHOW
+ *   Store bindings        board descriptor config (14.2)      IDENT >= 10, STORE LIST cap BINDINGS
+ *   Qualified actions    explicit store slot (14.3)           IDENT >= 10, STORE LIST cap ACTION
  *   Firmware update      0x0051 ENTER_DFU, SMP, AppLoader      IDENT fw_target 0x01-0x06
  *   More colour schemes  SEVEN_COLOR (7), RGB (100-102)        color_scheme itself
  *   Device extras        buttons, sensors, LEDs, buzzer, deep  their config packets /
@@ -3205,10 +3206,9 @@
  *   own existing signal.
  *
  *   Discover multi-pass image storage on the intended store per 13.1.
- *   The legacy commands cannot establish it. Advertise the implemented
- *   minor only after meeting all applicable earlier and current
- *   requirements. Until conformance, existing firmware continues to
- *   report 2.10.
+ *   The legacy commands cannot establish it. Firmware meeting level 9
+ *   continues to report 9 until it meets all applicable level 10
+ *   requirements. Importing a header does not establish conformance.
  *
  *   Multi-pass image storage requires explicit mode selection. Warn before
  *   using EXPERIMENTAL. Use only qualified modes and no partial, delta,
@@ -3221,7 +3221,7 @@
  *   button and ESP32 WAKE support and monitoring limits still apply in
  *   addition to per-image checks.
  * ========================================================================== */
-#define OD_IDENT_PROTO_MINOR_MAX       15u     /* READ_IDENT feature levels are independent of the spec major */
+#define OD_IDENT_PROTO_MINOR_MAX       10u     /* READ_IDENT feature levels are independent of the spec major */
 #define OD_STANDARD_PROTO_MINOR        9u      /* READ_IDENT proto_minor >= this: the display
                                                 * conforms to SECTION 11 (@since 2.9) */
 
@@ -3751,12 +3751,12 @@
  *
  * 13.1 DISCOVERY AND FRAMING
  *
- * Require READ_IDENT proto_minor >= 14 and a well-formed LIST ACK before
+ * Require READ_IDENT proto_minor >= 10 and a well-formed LIST ACK before
  * using this extension. LIST works with zero stores. A timeout, unknown
  * opcode, gate refusal or malformed reply establishes no capability.
  * Reconfirm after reconnect, reset or config change. An advertised minor is
- * subject to 0x0046's implemented revision rule. Importing this header
- * leaves existing firmware's reported 2.10 unchanged.
+ * subject to 0x0046's implemented revision rule. Require the applicable
+ * LIST capabilities and per-store INFO flags before using an operation.
  *
  * Tables below omit the request prefix [00][58][sub] and ACK prefix
  * [00][58][sub]. Integers are unsigned little-endian unless marked BE.
@@ -4294,7 +4294,7 @@
  * reset (13.4) never remove the mark.
  * ========================================================================== */
 
-#define OD_STORE_PROTO_MINOR            14u
+#define OD_STORE_PROTO_MINOR            10u
 #define OD_STORE_LIST                   0x01u
 #define OD_STORE_INFO                   0x02u
 #define OD_STORE_SLOT_LIST              0x03u
@@ -4597,7 +4597,7 @@
  * continue playing. None of these operations changes source membership.
  * ========================================================================== */
 
-#define OD_SLIDESHOW_PROTO_MINOR         15u
+#define OD_SLIDESHOW_PROTO_MINOR         10u
 #define OD_SLIDESHOW_SOURCE_MAX          8u
 #define OD_SLIDESHOW_MODE_LEGACY         0x00u
 #define OD_SLIDESHOW_MODE_ORDERED        0x01u

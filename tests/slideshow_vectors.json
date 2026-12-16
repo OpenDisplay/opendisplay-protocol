@@ -7,51 +7,51 @@
         "name": "P1-only STORE peer",
         "reply": "0058010700ff0100",
         "supported": [false, false, false],
-        "ident": "00460e0100"
+        "ident": "00460a0100"
       },
       {
         "name": "slideshow without configurable bindings or actions",
         "reply": "0058010800ff0100",
         "supported": [true, false, false],
-        "ident": "00460f01011e00a800800103"
+        "ident": "00460a01011e00a800800103"
       },
       {
         "name": "all P2 capabilities",
         "reply": "0058013800ff03000709",
         "supported": [true, true, true],
-        "ident": "00460f01011e00a800800103"
+        "ident": "00460a01011e00a800800103"
       },
       {
         "name": "old identity with P2 bits is not sufficient",
-        "ident": "00460e01011e00a800800103",
+        "ident": "00460901011e00a800800103",
         "reply": "0058013800ff03000709",
         "supported": [false, false, false]
       },
       {
         "name": "future LIST capability bit is ignored",
-        "ident": "00460f0100",
+        "ident": "00460a0100",
         "reply": "0058013880ff03000709",
         "supported": [true, true, true]
       }
     ],
     "malformed": [
-      {"name": "missing display record", "ident": "00460f0101", "reply": "0058013800ff03000709"},
+      {"name": "missing display record", "ident": "00460a0101", "reply": "0058013800ff03000709"},
       {
         "name": "display record missing color scheme",
-        "ident": "00460f01011e00a8008001",
+        "ident": "00460a01011e00a8008001",
         "reply": "0058013800ff03000709"
       },
       {
         "name": "truncated optional board name",
-        "ident": "00460f0100000010000000037869",
+        "ident": "00460a0100000010000000037869",
         "reply": "0058013800ff03000709"
       },
-      {"name": "LIST count without enough IDs", "ident": "00460f0100", "reply": "0058013800ff030007"},
-      {"name": "LIST repeats a store ID", "ident": "00460f0100", "reply": "0058013800ff03070709"},
-      {"name": "LIST returns reserved store ID", "ident": "00460f0100", "reply": "0058013800ff030007ff"},
+      {"name": "LIST count without enough IDs", "ident": "00460a0100", "reply": "0058013800ff030007"},
+      {"name": "LIST repeats a store ID", "ident": "00460a0100", "reply": "0058013800ff03070709"},
+      {"name": "LIST returns reserved store ID", "ident": "00460a0100", "reply": "0058013800ff030007ff"},
       {
         "name": "dispatcher reply lacks STORE application fields",
-        "ident": "00460f0100",
+        "ident": "00460a0100",
         "reply": "0058fe"
       }
     ]

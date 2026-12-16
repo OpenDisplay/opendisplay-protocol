@@ -88,9 +88,11 @@ agents can parse it:
 ## BLE claim compatibility
 
 Use protocol **3.0** and structures **2.21** together for new claims. Section 15
-defines direct BLE claim 01/01. SEC2 stays at 02. READ_IDENT retains its 2.x
-feature levels through 15. Firmware should compare its implemented level to
-`OD_IDENT_PROTO_MINOR_MAX` independently of the spec version.
+defines direct BLE claim 01/01. SEC2 stays at 02. READ_IDENT level 10 covers
+the applicable features since level 9. Optional STORE features still require
+a valid LIST reply and the corresponding capabilities. Firmware should compare
+its implemented level to `OD_IDENT_PROTO_MINOR_MAX` independently of the
+spec version.
 
 The following versions are reserved candidate floors only. Firmware 4.0.0,
 Python API and CLIs 9.0.0, browser toolbox 2.0.0 and Home Assistant 5.0.0

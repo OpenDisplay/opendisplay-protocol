@@ -168,8 +168,9 @@ Finish accepted storage even after disconnect. Durable `OS2K` of the expected
 generation commits ownership. Keep conflicting access blocked and readiness
 pending while writing, draining or checking. On ambiguity reconcile without
 waiting for a poll. Require positive evidence that no delayed write can land
-before a fresh recovery pass. Apply SEC2 §10.1 in order, distinguishing I/O
-errors from missing or invalid records. Never retry the write automatically.
+before a fresh recovery pass. Apply the ownership table in Firmware_Unified's
+`docs/SECURITY_V2.md` §10.1 in order, distinguishing I/O errors from missing
+or invalid records. Never retry the write automatically.
 
 On a live transaction, only confirmed absence of a durable new owner permits
 End 08. Only a completed inconclusive pass after writer quiescence permits

@@ -88,7 +88,11 @@ agents can parse it:
 ## BLE claim compatibility
 
 Use [protocol 4.0](docs/BLE_CLAIM.md) for direct claim 02/01 on 005A.
-The BleClaim layouts in structures 2.21 apply only to retired 0059.
+The `BleClaim` layouts in structures 2.21 and their generated mirrors
+describe retired 0059 (`CMD_BLE_CLAIM`) only. Resolve every field annotation
+against the [protocol 3.0 constants](https://github.com/OpenDisplay/opendisplay-protocol/blob/f3072d076f63447d19745107dc6a6cb4b9e912f9/src/opendisplay_protocol.h#L5014).
+The 4.0 `OD_BLE_CLAIM_*` names apply only to the 005A profile
+(`CMD_BLE_CLAIM_V2`), including its SEC_STATUS eligibility.
 SEC2 stays at 02. READ_IDENT level 10 covers
 the applicable features since level 9. Optional STORE features still require
 a valid LIST reply and the corresponding capabilities. Firmware should compare

@@ -280,6 +280,22 @@ class ClaimVectors(unittest.TestCase):
                 self.check_context(host, parts)
                 self.check_auth(result["owner"], row)
 
+    def test_same_ordinal_replay(self):
+        # Keep A fixed to verify the literal old SUBMIT against a new H and B.
+        # The previous PROOF also has the expected ordinal and complete framing.
+        later = dict(self.inputs, H=flip(self.h).hex(),
+                     y=[be(int(k, 16) + 1).hex() for k in self.inputs["y"]])
+        for i, row in enumerate(self.expected["success"], 1):
+            submit, proof = bytes.fromhex(row["submit"]), bytes.fromhex(row["proof"])
+            self.assertTrue(accepts(submit, 0x5A, 0x10 + i, 97))
+            self.assertTrue(accepts(proof, 0x5A, 0xA0 + i, 32))
+            result, (host, display), _ = project(later, i, False)
+            self.assertEqual(submit[4:69], result["A"])
+            self.assertNotEqual(result["B"].hex(), row["B"])
+            self.assertEqual(host, display)
+            self.assertFalse(hmac.compare_digest(submit[69:], display["cA"]))
+            self.assertFalse(hmac.compare_digest(proof[4:], host["cB"]))
+
     def check_context(self, peer, parts):
         changes = [parts[:i] + [flip(value)] + parts[i+1:] for i, value in enumerate(parts)]
         for j, k in ((1, 2), (11, 12)):

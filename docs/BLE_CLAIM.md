@@ -1,6 +1,12 @@
 # Direct BLE claim and whole-value SEC_AUTH
 
-Protocol 4.0, claim profile 02, suite 01. SEC2 stays at 02. Discovery is independent of READ_IDENT and mDNS 2.10, PIPE, and the specification version. Structures 2.21 and stored credentials are unchanged. Its BleClaim types and CMD_BLE_CLAIM describe retired 0059 only. Use CMD_BLE_CLAIM_V2 and the layouts below.
+Protocol 4.0, claim profile 02, suite 01. SEC2 stays at 02. Discovery is independent of READ_IDENT and mDNS 2.10, PIPE, and the specification version. Structures 2.21 and stored credentials are unchanged.
+
+The `BleClaim` layouts in structures 2.21 and their generated mirrors
+describe retired 0059 (`CMD_BLE_CLAIM`) only. Resolve every field annotation
+against the [protocol 3.0 constants](https://github.com/OpenDisplay/opendisplay-protocol/blob/f3072d076f63447d19745107dc6a6cb4b9e912f9/src/opendisplay_protocol.h#L5014).
+The 4.0 `OD_BLE_CLAIM_*` names apply only to the 005A profile
+(`CMD_BLE_CLAIM_V2`), including its SEC_STATUS eligibility.
 
 ## Upgrade
 

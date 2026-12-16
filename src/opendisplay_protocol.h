@@ -59,6 +59,7 @@
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
  *   Unreleased (since 4.0)
+ *     - Clarify historical claim layouts, syntax and retired flags.
  *
  *   4.0 (2026-12-16)  -- Direct BLE claim and whole-value SEC_AUTH
  *     - BREAKING: retire 0x0059, require complete 0x0056 values and
@@ -919,7 +920,7 @@
                                                 * driver selected by config packet 0xB3 */
 #define OD_IDENT_FLAG_SEC_V2           0x08u   /* SEC2 module present (every 3.x build) (@since 2.8) */
 #define OD_IDENT_FLAG_CLAIMED          0x10u   /* SEC2 state CLAIMED or LOCKED (@since 2.8) */
-#define OD_IDENT_FLAG_CLAIM_MODE       0x20u   /* in claim mode (@since 2.8) */
+#define OD_IDENT_FLAG_CLAIM_MODE       0x20u   /* retired, clear in 4.0 (@since 2.8) */
 #define OD_IDENT_FLAG_LEGACY_SECRETS   0x40u   /* as OD_SEC2_SFLAG_LEGACY_SECRETS (@since 2.8) */
 
 /* CMD_READ_IDENT tail: longest board name after board_len. */
@@ -1622,12 +1623,12 @@
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x0055   @name: CMD_SEC_CLAIM   @dir: host->device
- * @request:  [0x00][0x55][sub:1][frag:1][chunk...] (withdrawn in 3.0)
+ * @request:  Historical [0x00][0x55][sub][frag][chunk...] withdrawn in 3.0
  * @response: No success response.
- * @errors:   [0xFF][0x55][sub][0x11] once per BLE fragment reaching claim
- *            dispatch, including ABORT, EXIT and unknown subcommands.
+ * @errors:   [0xFF][0x55][sub][0x11] once per dispatchable BLE value,
+ *            including ABORT, EXIT and unknown subcommands.
  *            Echo zero for absent sub. LAN retains WRONG_TRANSPORT.
- * @state:    PLAINTEXT. Reject before reassembly, debit or drawing.
+ * @state:    PLAINTEXT. Reject without parsing, state creation, debit or drawing.
  *            No boot or gesture window. See SECTION 15 for new claims.
  * @targets:  Firmware_Unified with protocol 3.0 or later
  * @since:    2.8
@@ -1718,12 +1719,12 @@
 #define OD_SEC2_STATE_LOCKED           3u      /* check eligibility before interpreting LOCKED */
 
 /* SEC_STATUS flags byte. */
-#define OD_SEC2_SFLAG_CLAIM_MODE       0x01u
+#define OD_SEC2_SFLAG_CLAIM_MODE       0x01u   /* retired, clear in 4.0 */
 #define OD_SEC2_SFLAG_SESSION_ACTIVE   0x02u   /* on this connection */
 #define OD_SEC2_SFLAG_RESET_PENDING    0x04u
 #define OD_SEC2_SFLAG_LEGACY_SECRETS   0x08u   /* unclaimed, stored config holds 2.x secrets */
 #define OD_SEC2_SFLAG_ROTATION_SUGGESTED 0x10u /* key migrated from 2.x */
-#define OD_SEC2_SFLAG_CLAIM_MODE_FRESH 0x20u   /* claim mode of a new device, not the gesture */
+#define OD_SEC2_SFLAG_CLAIM_MODE_FRESH 0x20u   /* retired, clear in 4.0 */
 #define OD_SEC2_SFLAG_CONFIG_LOCKED    0x40u
 #define OD_SEC2_SFLAG_CLAIM_V2         0x80u
 
@@ -1731,7 +1732,7 @@
 #define OD_SEC2_DFLAG_HAS_PANEL        0x01u
 #define OD_SEC2_DFLAG_HAS_RESET_PIN    0x02u
 #define OD_SEC2_DFLAG_KEY_LEGACY       0x04u   /* key migrated from 2.x; always 0 in a claim */
-#define OD_SEC2_DFLAG_CLAIM_MODE_FRESH 0x08u
+#define OD_SEC2_DFLAG_CLAIM_MODE_FRESH 0x08u   /* retired, clear in 4.0 */
 #define OD_SEC2_DFLAG_INSTALL          0x10u   /* provisional HELLO reply only */
 
 /* Sub-opcodes. */
@@ -2635,7 +2636,7 @@
 #define OD_SEC_ERR_CRYPTO_ERROR        0x0Au   /* device engine failure (RNG, ECC) */
 #define OD_SEC_ERR_STORAGE_ERROR       0x0Bu   /* previous state kept except installation (SECTION 15) */
 #define OD_SEC_ERR_BUSY                0x0Cu   /* another long operation: retry */
-#define OD_SEC_ERR_ATTEMPTS_EXHAUSTED  0x0Du   /* third code used: claim mode ends */
+#define OD_SEC_ERR_ATTEMPTS_EXHAUSTED  0x0Du   /* legacy claim only */
 #define OD_SEC_ERR_LOCKED              0x0Eu   /* key unreadable: factory reset */
 #define OD_SEC_ERR_WRONG_TRANSPORT     0x0Fu   /* SEC_CLAIM / AUTH / KEY over LAN */
 #define OD_SEC_ERR_ACCEPT_PENDING      0x10u   /* reserved for legacy physical acceptance */
@@ -2870,7 +2871,7 @@
 #define OD_SEC_NACK_RECORD             0xF1u   /* record malformed */
 #define OD_SEC_NACK_REPLAY             0xF2u   /* counter not above the last accepted */
 #define OD_SEC_NACK_INTEGRITY          0xF3u   /* tag check failed */
-#define OD_GATE_CLAIM_MODE             0xFDu   /* refused: the device is in claim mode */
+#define OD_GATE_CLAIM_MODE             0xFDu   /* refused during claim exclusion */
 #define OD_SEC2_SEALED_OVERHEAD_H2D    18u     /* cmd 2 + ctr 4 + tag 12 */
 #define OD_SEC2_SEALED_OVERHEAD_D2H    17u     /* status 1 + ctr 4 + tag 12 */
 
@@ -4616,9 +4617,12 @@
  *
  * Protocol 4.0, claim profile 02, suite 01. SEC2 stays at 02. Discovery is
  * independent of READ_IDENT and mDNS 2.10, PIPE, and the specification version.
- * Structures 2.21 and stored credentials are unchanged. Its BleClaim types and
- * CMD_BLE_CLAIM describe retired 0059 only. Use CMD_BLE_CLAIM_V2 and the
- * layouts below.
+ * Structures 2.21 and stored credentials are unchanged. CMD_BLE_CLAIM and
+ * all BleClaim types, including generated mirrors and field annotations,
+ * describe retired 0059 only. Resolve their OD_BLE_CLAIM_* references using
+ * SECTION 15 of protocol 3.0 (src/opendisplay_protocol.h at f3072d0).
+ * The 4.0 OD_BLE_CLAIM_* constants describe the 005A profile only, including
+ * its SEC_STATUS eligibility. Use CMD_BLE_CLAIM_V2 and the layouts below.
  *
  * Upgrade
  *

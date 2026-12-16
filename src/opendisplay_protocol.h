@@ -10,7 +10,7 @@
  *   fully-correct client from THIS FILE ALONE, without reading firmware.
  *
  *   OD_PROTOCOL_VERSION 3.0  (MAJOR.MINOR; see VERSIONING POLICY below)
- *   LAST CHANGED        2026-12-15
+ *   LAST CHANGED        2026-12-16
  *
  *   SECTION 11 defines OPENDISPLAY, the standard: the smallest feature set
  *   every display and every client supports. SECTION 12 defines multi-pass
@@ -59,6 +59,8 @@
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
  *   Unreleased (since 3.0)
+ *     - Clarify BLE claim host waits, evidence for ownership decisions
+ *       and retirement of live resources independently of storage.
  *     - READ_IDENT level 10 covers all applicable unreleased features
  *       since level 9. This supersedes the interim levels 10 through 15
  *       and ceiling of 15 below. Spec revisions and BLE claim discovery
@@ -4717,8 +4719,10 @@
  * Refused excludes 00. wait_s is ceil of the longer remaining applicable L2
  * wait in seconds for 07 or End, zero otherwise. On 02 return immediately and
  * coalesce one bounded idle recheck for unresolved lookup, including boot
- * errors. On failed pass report Recovery required (End 09 for a live claim),
- * stay blocked, no periodic retry or replay. No new stored flag.
+ * errors. Coalesce with an active check. Limit work to one fresh pass after
+ * confirmed writer quiescence. On an inconclusive pass report Recovery
+ * required (End 09 for a live claim) and stay blocked. No periodic retry,
+ * replay or new stored flag.
  *
  * Status pairs are (reason,auth). Use (02,01) while checking or queued and
  * (02,04) for idle unresolved after a failed pass. Snapshot before queuing
@@ -4735,11 +4739,12 @@
  * eligibility snapshot, including (02,04) on failure. It echoes the
  * triggering T with S=0. This is completion reporting, never another lookup.
  * Drop on link loss. Hosts keep that correlation only for this update, ignore
- * duplicates and stop automatic reads on (02,04) or lost update. Show
- * Recovery required on failed check and status unknown on delivery timeout
- * (allow outstanding controller work up to 358 s plus one 5 s check and 1 s
- * delivery). A fresh explicit read can trigger a new pass. Do not retain or
- * replay Start.
+ * duplicates and stop automatic reads on final 8C (02,04) or lost update.
+ * Allow a separate 364 s host advisory wait from initial Status or Refused.
+ * Show Recovery required on an inconclusive update and status unknown on
+ * delivery timeout. Retire expired correlations and ignore late updates.
+ * This wait neither times the check nor decides ownership. Only a fresh
+ * explicit read can request another pass. Do not retain or replay Start.
  *
  * While availability is visible, refresh Busy or temporary claimed
  * unavailability with Discover once per second, and L2 wait at countdown
@@ -4772,7 +4777,7 @@
  * physical completion. On failure End without Ready.
  *
  * Pin the owning BLE connection instance at admission through Drawing,
- * Waiting, Proving, Awaiting commit, Committing, Recovery, cleanup and the
+ * Waiting, Proving, Awaiting commit, live Committing and Recovery, cleanup and the
  * entire reserved handshake until both cleanup and verification end or actual
  * link loss. Suppress local idle, sleep and absolute connection cuts on that
  * link only, including 120 s idle and 300 s absolute cutoffs. Preserve BLE
@@ -4782,8 +4787,8 @@
  * and the idle activity baseline to the release timestamp. Do this once,
  * preserving the verified SEC2 session and its existing authentication
  * lifetime. Otherwise release the pin without rebasing. Never extend the 358
- * s ceiling from admission, even on repeated traffic. Unresolved idle
- * rechecks cannot pin the link.
+ * s ceiling from admission, even on repeated traffic. Detached writers
+ * and idle rechecks cannot pin the link.
  *
  * Use elapsed monotonic milliseconds including sleep. Device expiry =
  * completion +120000. Send 1..120000 remaining_ms at first Ready handoff.
@@ -4905,34 +4910,52 @@
  * generation commits ownership. Keep all SEC2 ownership rows, migration,
  * reset ordering, rotation and release unchanged.
  *
- * Allow 5000 ms storage then immediately reconcile uncertainty for up to
- * another 5000. Require proof no delayed write can still land before trusting
- * fresh reads. Apply Firmware_Unified docs/SECURITY_V2.md section 10.1 in
- * order on completed reads. Distinguish I/O errors from absence. Resolve
- * a pending L2 entry exactly once, including on a later idle recheck.
+ * On the host monotonic clock Tsend is the first possible Commit write,
+ * before awaiting any fragment send. Neither device acceptance nor recovery
+ * start is signalled. Wait 5000 ms from Tsend for storage, then up to 5000
+ * more for recovery. At Tsend+5000 change only the local wait. At Tsend+10000
+ * without evidence end foreground waiting, show Ownership unconfirmed and
+ * retain the pending credential. Neither boundary interrupts a send or
+ * verification or restarts on traffic. Allow prompt exit. While active,
+ * continue reconciliation in the background within the original poll window.
+ *
+ * Serialize the accepted writer and block conflicting access until resolved.
+ * No elapsed time proves completion, cancellation or failure. On uncertainty
+ * reconcile without waiting for a poll. Never retry the write automatically.
+ * Keep writer buffers valid until safe release. Require positive evidence
+ * the writer finished or drained and no delayed write can land before a fresh
+ * recovery pass. Apply Firmware_Unified docs/SECURITY_V2.md section 10.1 in
+ * order on completed reads. Distinguish I/O errors from absent or invalid
+ * records. Resolve pending L2 exactly once, including on a later idle recheck.
  * A matching durable new owner succeeds. A conclusive decision without
  * that owner fails, with End 08 on a live transaction and no receipt or
  * reserved HELLO. Evaluate the L2 cooldown rule at resolution.
  *
- * On unresolved timeout send End 09 on a live transaction, wipe temporary
- * keys, clean up and retain the access block, pending L2 outcome and
- * expected generation over sleep. Recheck on priority 02 as above. Restart
- * evaluates records anew, never reconstruct L2. Late resolution cannot
- * revive the transaction, receipt or reservation. On durable ownership
- * revoke previous privileges and queued work everywhere before lifting
- * exclusions.
+ * Only a completed inconclusive recovery pass after quiescence permits
+ * End 09 or auth 04. Wipe temporary secrets promptly. Retain the access
+ * block, expected generation and pending L2 across sleep until resolved.
+ * On restart establish backend quiescence and evaluate records anew. Block
+ * uncertain boot reads and allow priority 02 rechecks even without L2.
+ * Never recreate L2 history or the transaction, receipt or reservation.
+ * On durable ownership revoke previous privileges and queued work everywhere
+ * before readiness or lifting exclusions.
  *
  * auth=00 unavailable, 01 pending, 02 ready for ordinary authentication, 03
  * ready with unused reservation on this original T and link only (Status
  * reports 02 instead on that link), 04 terminal unresolved. Readiness query
- * uses live committing T. Return pending during commit or recovery, 03
- * immediately at durable activation on surviving link, 04 on unresolved
- * timeout. Reconnects use Status and ordinary authentication. Wait
- * automatically if exclusive panel work prevents reconnect authentication.
+ * uses live committing T. Return pending while writing, draining or checking,
+ * 03 at durable activation on the surviving live transaction and 04 only
+ * for the inconclusive result above. Reconnects use Status and ordinary
+ * authentication. Wait automatically if exclusive panel work prevents it.
  *
- * Send Receipt at readiness without waiting for cleanup. If missing, query
- * within 1000 ms of handoff then every 1000 until valid receipt, ready,
- * terminal result, disconnect or click+30000. Parse 07/89 directly outside
+ * Send Receipt at readiness on the live transaction without waiting for
+ * cleanup. If missing, query on the original link and T within 1000 ms of
+ * Tsend then every 1000 until valid receipt, positive readiness, terminal
+ * result, disconnect or click+30000. Never interleave queries with Commit
+ * writes. If overdue, query promptly after successful send completion while
+ * polling remains live. Record missed delivery targets in qualification.
+ * On send timeout or link loss retire the host exchange and retain the
+ * pending credential. Never resend Commit. Parse 07/89 directly outside
  * reassembly even with a partial 88. Pending neither discards valid partial
  * bytes nor extends their timeout. On a gap, conflicting duplicate, invalid
  * length, LAST, attempt, outcome, tag or partial timeout discard the receipt
@@ -4960,20 +4983,33 @@
  * copy. Keep the verified session for protected traffic. Require
  * success within 30000 ms of correct click on a healthy link with successful
  * storage. Otherwise show Ownership unconfirmed and retain staged key across
- * restarts. Retry ordinary verification, allow explicit discard with warning,
- * supersede only after verified replacement. Never start another claim
- * automatically.
+ * restarts. Ignore stale replies after polling ends. Use fresh Status and
+ * ordinary verification when available on reconnect or on the same link
+ * after transaction retirement. Never interleave Discover with a live claim.
+ * Allow explicit discard with warning, supersede only after verified
+ * replacement. Never start another claim automatically.
+ *
+ * Budget drain, redraw, retry, release and the full reserved verification
+ * window within 358 s from admission. Count overlap only where qualified.
+ * While ownership is pending retire the live interaction and any unused
+ * reservation in time for cleanup when a new full verification window and
+ * cleanup can no longer fit. Never shorten a handshake. On link loss retire
+ * live output and reservation immediately. Suppress retired output without
+ * generating End or auth results. In both cases keep accepted storage and
+ * its access block independent. Late evidence updates ownership and L2
+ * without reviving the pin, receipt, reservation or panel work.
  *
  * Send 8B on cleanup exhaustion when still linked and before SEC2 FINISH.
  * Restore validated local non-setup content or status page. Drain immediately
- * on cancellation, start redraw within 1000 ms of termination or storage
- * resolution including drain. Overlap only with independent resources and
- * proven BLE service, otherwise start immediately upon reserved verification
- * ending and within its eight-second bound. Include drain and one retry in
+ * on cancellation, start redraw within 1000 ms of live termination, retirement or
+ * storage resolution, whichever comes first, including drain. Overlap only
+ * with independent resources and proven BLE service, otherwise start
+ * immediately upon reserved verification ending and within its eight-second
+ * bound. Include drain and one retry in
  * original cleanup budget. Release panel at completion or exhaustion, no
  * sticky error or ownership rollback. Retain generation and inhibit retention
- * sleep until cleanup and reserved verification both end. Bound total
- * occupancy by 358 s.
+ * sleep until cleanup and reserved verification both end. Bound live claim
+ * occupancy by 358 s. Release only resources proven idle.
  * ========================================================================== */
 /* SECTION 15. Independent of the SEC2 and spec versions. */
 #define OD_BLE_CLAIM_VERSION                    1u

@@ -37,9 +37,12 @@ unlock before the picker opens.
 3. On refusal, end that selection and show the reason. While availability is
    visible, send Discover once per second if the display is busy or if a
    claimed display temporarily cannot authenticate. Refresh rate limits
-   at countdown expiry. During ownership
-   checks wait for the correlated Recovery Update. A failed check requires
-   an explicit new read. Once eligible, offer in-app reselection without
+   at countdown expiry. For reason 02 in Status or Refused, wait up to
+   364 s from that reply for the correlated Recovery Update. Even an
+   initial (02,04) requests a fresh check. A final (02,04) means recovery
+   required. On timeout show status unknown and ignore late updates.
+   Neither outcome permits automatic retries. Only an explicit new read
+   requests another pass. Once eligible, offer in-app reselection without
    reopening the system chooser. Never start on a timer.
 
 ## One challenge, up to three submissions
@@ -109,7 +112,7 @@ is ready. The following limits include scheduling and delivery.
 | Entry | Display grants 120 s from physical completion. Host expiry is first Ready fragment arrival plus reported lifetime minus 2 s once for delivery and submission transit. Both click and first fragment must precede their respective deadlines. |
 | Retry | Send mismatch within 8 s of the first fragment and within 8 s of the click. Reopen within 250 ms of receipt and 1 s of transmission. Keep the later of each old expiry and its new deadline, 32 s from transmission on the display and 30 s from editable input on the host. |
 | Exchange | Accept Commit before 15 s from the first submission fragment, even if entry has since expired. Reserve 1 s for Commit transit. Partial messages expire after 5 s without progress or at the phase deadline, whichever comes first. |
-| Storage | Allow 5 s to write and up to another 5 s to reconcile uncertainty. |
+| Host wait | From the first possible Commit write, allow 5 s for storage and up to 5 s more for recovery. |
 | Verification | On a healthy link with successful storage, verify within 30 s of the correct click. The reserved SEC2 handshake must finish within 8 s of authentication readiness. |
 
 ## Commit and recovery
@@ -121,28 +124,71 @@ A name or BLE address cannot identify a credential.
 
 **Before handoff**, abort on terminal errors and send Cancel once if still
 connected. **Once Commit may have been sent**, never resend or cancel it.
-The display finishes an accepted write even after disconnection. Durable
-`OS2K` commits ownership. An uncertain write blocks access until the backend
-can no longer change the result and fresh record reads resolve ownership.
 
-A valid Receipt or positive readiness triggers one fresh `SEC_AUTH`
-(`0x0056`) HELLO with the staged key and original UID. If Receipt is
-missing or invalid, query readiness within one second of Commit handoff
-and every second thereafter. Stop on a positive signal, terminal result,
-disconnect or 30 seconds from the click. Give HELLO priority over partial
-receipts. Polling expiry cannot interrupt an active handshake.
+### Host waiting and verification
 
-The original live link gets one reserved handshake even when the ordinary
-rate limit is full. HELLO must arrive within two seconds of readiness on
-a healthy link. The first accepted fragment consumes the reservation.
-Reconnects use ordinary SEC2 limits. Promote the key only after mutual
-authentication, and read back the saved UID and key before retiring the
-pending copy. Otherwise show **Ownership unconfirmed** and retain the key
-across restarts for verification. Never infer failure from silence.
+Measure from the correct click on the host monotonic clock. Complete proof,
+staging and readback by click+14 s and send Commit once by click+15 s.
+Record **Tsend** just before the first possible Commit write, before awaiting
+any fragment send. The display independently checks its strict acceptance
+deadline. Neither acceptance time nor recovery start is signalled.
+
+At Tsend+5 s change only the local wait to recovery. At Tsend+10 s without
+evidence, end foreground waiting, show **Ownership unconfirmed** and keep the
+pending key. Traffic never resets these waits. Neither boundary interrupts a
+send or verification. Allow prompt exit. While active, continue reconciliation
+in the background.
+
+If Receipt is missing or invalid, query readiness on the original link and
+T within 1 s of Tsend and every second thereafter. Never overlap a query
+with Commit writes. Even the foreground wait can expire during a slow send.
+If overdue, poll promptly after successful send completion while still
+eligible and record the missed target for qualification. Stop on valid
+Receipt, positive readiness, End, auth 04, send timeout, disconnect or
+click+30 s. Ignore stale replies and retain unresolved credentials.
+
+The first valid Receipt or positive readiness retires polling and partial
+receipts and starts exactly one fresh `SEC_AUTH` (`0x0056`) HELLO with the
+staged key and original UID. The original live link gets one reserved
+handshake even with a full rate limit. From display readiness, including
+delivery, allow 2 s for first HELLO arrival and 8 s for completion. The first
+accepted fragment consumes the reservation. Poll expiry cannot truncate it.
+
+Only mutual authentication for the original UID permits promotion. Require
+durable UID and key readback before retiring the pending copy or reporting
+success. Match callbacks by full UID and transaction across restarts.
+If unconfirmed, keep each pending credential for ordinary verification
+with fresh Status on reconnect or after transaction retirement on the same
+link. Never transfer the reservation or automatically start another claim.
+Allow explicit discard with warning or replacement after verification.
+
+### Display ownership and cleanup
+
+Finish accepted storage even after disconnect. Durable `OS2K` of the expected
+generation commits ownership. Keep conflicting access blocked and readiness
+pending while writing, draining or checking. On ambiguity reconcile without
+waiting for a poll. Require positive evidence that no delayed write can land
+before a fresh recovery pass. Apply SEC2 §10.1 in order, distinguishing I/O
+errors from missing or invalid records. Never retry the write automatically.
+
+On a live transaction, only confirmed absence of a durable new owner permits
+End 08. Only a completed inconclusive pass after writer quiescence permits
+End 09 or auth 04. Elapsed time decides neither. Keep unresolved access
+blocked, retaining the expected generation and pending rate-limit outcome
+through sleep. Resolve that outcome once on evidence. On restart establish
+quiescence and evaluate records afresh without reconstructing the transaction.
+
+Budget drain, redraw, retry, release and full reserved verification within
+358 s from admission. Count only qualified overlap. Retire the pending live
+interaction and unused reservation in time for cleanup when both windows
+can no longer fit. Drop live output and reservation immediately on link loss.
+Neither event creates an ownership result. Preserve isolated writer buffers
+until safe release. Late evidence settles ownership without reviving output,
+the reservation, panel work or the link pin.
 
 Restore local content or a status page without exposing setup pixels to
-readback. Cleanup failure cannot undo ownership. Keep the link through
-cleanup and reserved verification, bounded by 358 seconds from admission.
+readback. Cleanup failure cannot undo ownership. Keep the surviving link
+through cleanup and reserved verification.
 At final release rebase idle and absolute connection timers on the verified
 link while preserving the session's authentication lifetime.
 

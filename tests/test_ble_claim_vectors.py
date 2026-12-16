@@ -304,6 +304,17 @@ class ClaimVectors(unittest.TestCase):
             self.assertEqual(timely(limit), boundary == "inclusive", phase)
             self.assertFalse(timely(limit+1), phase)
 
+    def test_host_wait_during_slow_send(self):
+        case = self.data["host_wait_ms"]
+        send = case["Tsend"]
+        for now, expected in case["wait"]:
+            elapsed = now - send
+            phase = "storage" if elapsed < 5000 else "recovery" if elapsed < 10000 else "unconfirmed"
+            self.assertEqual(phase, expected, now)
+        self.assertGreater(case["send_complete"], send + 10000)
+        first = max(send + 1000, case["send_complete"])
+        self.assertEqual(case["pending_polls"], list(range(first, case["click"] + 30000, 1000)))
+
     def test_corrections(self):
         # Near-expiry submissions and the full transit allowances on both retries.
         timing = self.data["corrections"]

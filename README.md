@@ -87,8 +87,13 @@ agents can parse it:
 
 ## BLE claim compatibility
 
-Use protocol **3.0** and structures **2.21** together for new claims. Section 15
-defines direct BLE claim 01/01. SEC2 stays at 02. READ_IDENT level 10 covers
+Use [protocol 4.0](docs/BLE_CLAIM.md) for direct claim 02/01 on 005A.
+The `BleClaim` layouts in structures 2.21 and their generated mirrors
+describe retired 0059 (`CMD_BLE_CLAIM`) only. Resolve every field annotation
+against the [protocol 3.0 constants](https://github.com/OpenDisplay/opendisplay-protocol/blob/f3072d076f63447d19745107dc6a6cb4b9e912f9/src/opendisplay_protocol.h#L5014).
+The 4.0 `OD_BLE_CLAIM_*` names apply only to the 005A profile
+(`CMD_BLE_CLAIM_V2`), including its SEC_STATUS eligibility.
+SEC2 stays at 02. READ_IDENT level 10 covers
 the applicable features since level 9. Optional STORE features still require
 a valid LIST reply and the corresponding capabilities. Firmware should compare
 its implemented level to `OD_IDENT_PROTO_MINOR_MAX` independently of the
@@ -100,17 +105,26 @@ with qualified Python still require qualification. Require a qualified build
 on both sides and matching discovery. Existing owners keep ordinary SEC2
 authentication.
 
-Update both sides before creating an owner. A new host cannot claim older
-firmware. An old host may stop at a gesture prompt or receive unsupported
-on 0x0055 from new firmware. Older pairs keep their original behavior.
-Never downgrade, reset or retry the legacy flow to work around incompatibility.
+Update both peers for new claims and storage recovery. Verify existing
+owner access before upgrading firmware. Ordinary login requires complete
+writes and notifications of 86 and 85 bytes respectively, MTU at least
+89 and declared ceiling 85–244. Claim requires 101/97/104 through
+installation. Never downgrade, reset or reclaim to upgrade.
 
-Run `python3 tests/test_ble_claim_vectors.py` to check the
+Run `python3 tests/test_ble_claim_vectors.py` with OpenSSL 3 on PATH to check the
 [public fixtures](tests/ble_claim_vectors.json), including the
 [RFC 9382 Appendix B](https://www.rfc-editor.org/rfc/rfc9382.html#appendix-B)
 primitive. Pin both the fixtures and the [credential cases](tests/ble_claim_credentials.json)
 by repository commit. Run the latter against each host's durable store.
 The protocol checks validate synthetic records only.
+
+For a second calculation install `pycryptodomex==3.24.2` in a test environment
+and run `python3 tests/reference_ble_claim.py`. It independently recomputes
+the entire `expected` object from `input`. Success on attempt i uses START,
+READY, the first i−1 wrong exchanges, then success i and its installation
+HELLO and FINISH. For three failures use all three wrong exchanges.
+The ordinary branch fixes the same synthetic owner and ECDH inputs to
+isolate the INSTALL bit. Real handshakes always use fresh inputs.
 
 ## Versioning
 

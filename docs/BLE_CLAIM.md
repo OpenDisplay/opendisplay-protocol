@@ -1,210 +1,125 @@
-# Claiming an OpenDisplay over BLE
+# Direct BLE claim and whole-value SEC_AUTH
 
-Claiming installs a new SEC2 owner key on an unclaimed display. The user
-selects the display, enters the six digits shown on its panel and clicks
-**Claim**. The host saves the key and verifies it automatically. Existing
-owners continue to use normal SEC2 authentication.
+Protocol 4.0, claim profile 02, suite 01. SEC2 stays at 02. Discovery is independent of READ_IDENT and mDNS 2.10, PIPE, and the specification version. Structures 2.21 and stored credentials are unchanged.
 
-The [canonical definitions and test vectors in protocol PR #53](https://github.com/OpenDisplay/opendisplay-protocol/pull/53/files)
-specify the wire format. See section 15 of `src/opendisplay_protocol.h` for
-the message table, validation rules and exact cryptographic inputs. Protocol
-3.0 withdraws legacy claiming. SEC2 remains version 2. BLE claim version 1
-has one suite, numbered 1.
+The `BleClaim` layouts in structures 2.21 and their generated mirrors
+describe retired 0059 (`CMD_BLE_CLAIM`) only. Resolve every field annotation
+against the [protocol 3.0 constants](https://github.com/OpenDisplay/opendisplay-protocol/blob/f3072d076f63447d19745107dc6a6cb4b9e912f9/src/opendisplay_protocol.h#L5014).
+The 4.0 `OD_BLE_CLAIM_*` names apply only to the 005A profile
+(`CMD_BLE_CLAIM_V2`), including its SEC_STATUS eligibility.
 
-## Before selection
+## Upgrade
 
-Configure the panel over BLE first unless it already has working settings.
-Factory settings and custom mappings are both valid. Eligibility has no
-boot-time limit. Claiming works offline without
-pairing, a device gesture, a second confirmation or a reboot.
+Update both peers for new claims and storage recovery. Old and new claim paths never fall back or draw on an incompatible request. Existing owners keep their keys. Before upgrading firmware verify saved-owner access on a qualified whole-value host and transport. Legacy clients must send complete HELLO and FINISH values, declare a receive ceiling of 85–244 bytes and support effective write/notify/MTU of at least 86/85/89 with notifications enabled. Update incompatible clients or transports first. Do not reset or reclaim to upgrade. Claim may remain unavailable even where ordinary login works.
 
-The host must have a direct local BLE adapter, a trusted input path and
-durable storage restricted to the host account or browser profile. Reject
-proxy and unknown routes before starting. Local plaintext keys are permitted.
-Keep browser credentials isolated by origin. Home Assistant requires a local
-authenticated session with validated TLS. Finish permissions and any store
-unlock before the picker opens.
+Old clients may label wait and eligibility as window and renders left, or interpret CHECKING_STORAGE as locked. Never infer the need for reset from these hints. Update presentation and recovery together.
 
-1. Read `SEC_STATUS` (`0x0054`) and send `Discover` on `BLE_CLAIM` (`0x0059`).
-   Check SEC2 version 2, claim version 1, suite 1 and identical eight-byte
-   UIDs. The `READ_IDENT` feature level `proto_minor` has a ceiling of 10
-   independent of protocol 3.0. Use Discover to detect claim support.
-2. Show eligibility. Only an explicit selection authorizes one Start.
-   Discovery and status are advisory. The display checks again at Start,
-   returning the first applicable refusal in this order. Locked takes
-   priority over checking ownership, followed by already claimed, busy,
-   missing configuration, unusable configuration and rate limited.
-3. On refusal, end that selection and show the reason. While availability is
-   visible, send Discover once per second if the display is busy or if a
-   claimed display temporarily cannot authenticate. Refresh rate limits
-   at countdown expiry. For reason 02 in Status or Refused, wait up to
-   364 s from that reply for the correlated Recovery Update. Even an
-   initial (02,04) requests a fresh check. A final (02,04) means recovery
-   required. On timeout show status unknown and ignore late updates.
-   Neither outcome permits automatic retries. Only an explicit new read
-   requests another pass. Once eligible, offer in-app reselection without
-   reopening the system chooser. Never start on a timer.
+## Allocation and framing
 
-## One challenge, up to three submissions
+Wire constants below are hex, sizes, offsets and times decimal. Concatenate fields in order. Reserve 0059 permanently, keep 0055 disabled. Return FF 59 sub 11 on each dispatchable retired BLE value, like FF 55 sub 11, absent sub zero, no parsing or state creation. Wrong transport uses 0F. Never infer a claim from these errors. 005A is direct BLE only. Parse and answer it as plaintext even inside a SEC2 session. Never seal, decrypt or consume a session counter for it. Malformed sealed-looking plaintext gets ERROR 01. Dispatchable wrong-transport requests get ERROR 0F. A fresh SUBMIT without a challenge gets ERROR 02. Ignore stale callbacks and late input from retired interactions.
 
-On acceptance the display reserves the connection, configuration, panel and
-workspace. It reports its maximum draw time, visibly clears the panel and
-draws one fresh random code. The host opens the field only after Ready
-confirms physical completion. Cancel if the panel did not refresh. The user
-must be able to see the intended display privately. Anyone who sees the
-digits can attempt a claim, and BLE relays can extend the connection's reach.
+One ATT Write Request and one notification per round. Write Response acknowledges transport only. Claim and successful AUTH values are `00 cmd sub 80 body`, exact fourth byte and exact length. No splitting, long/Prepare/Execute writes, reassembly, retransmission or continuation state. Before invoking and admitting each exchange verify subscription and effective whole-value capacity on that connection, including API, characteristic, stack and MTU minus three. Require write/notify/MTU at least 101/97/104 for claim through installation and 86/85/89 for ordinary login and recovery. Unknown limits require a qualified guarantee covering both directions and single-write semantics, including browser/OS/adapter, else fail locally without probing. These thresholds do not govern other commands.
 
-Accept six ASCII digits, including leading zeroes and an optional space
-between triples. Require explicit submission. Invalid local input costs no
-attempt. After either of the first two explicit mismatches, clear and refocus
-the field and show the attempts left. Keep the connection, transaction,
-code and pixels. Each correction uses fresh cryptographic material. The
-third mismatch ends the challenge.
+| 005A sub | Direction | Body at zero-based offsets | Bytes |
+|---|---|---|---:|
+| 10 START | host | 0 H[12] fresh random, first four bytes are not all zero | 12 |
+| 90 READY | display | 0 UID[8], 8 fresh D[16], 24 R[4] LE ms, 28 B1[65] | 93 |
+| 91 REFUSED | display | 0 reason, 1 wait[2] LE seconds | 3 |
+| 11/12/13 SUBMIT | host | 0 Ai[65], 65 cAi[32] | 97 |
+| A1/A2/A3 PROOF | display | 0 cBi[32] | 32 |
+| B1/B2/B3 MISMATCH | display | 0 remaining = 3−i, 1 wait[2] LE seconds, 3 next B[65] only for i < 3 | 68/68/3 |
+| 9F ERROR | display | 0 offending request sub (zero if absent), 1 terminal reason | 2 |
 
-The display admits up to three Starts per rolling 600 seconds of continuous
-uptime. Three failures whose Starts fall within that window add a 600-second
-cooldown from the third failure. Show the longer applicable wait rounded up
-to seconds. Disconnect and sleep preserve these limits. Restart clears them
-and leaves durable ownership intact.
+Slash groups encode i = 1,2,3 respectively. Values avoid v1 kinds 01–07 and 81–8C,8F. START selects the entire profile, H alone on wire. No Discover, Accepted, separate IDs, polling, Commit, Receipt, cancel frame, reserved verification or asynchronous events. Reject unknown, inconsistent, misdirected or uncorrelated replies. Host cancellation closes the link.
 
-## Framing and proof
+Terminal reasons reuse SEC error meanings in a separate 005A scope. Use 01 for malformed constant, length, H or unknown sub, 02 for wrong phase or ordinal, 09 for invalid/equal point or identity after unmasking, 0A for RNG or arithmetic failure, 0F for wrong transport and 12 for draw failure. Reply only to a dispatchable request on a live connection, including before admission. No MISMATCH for these errors. End the affected challenge except for the accepted-writer rule below. Never emit an error on claim expiry.
 
-Before a session, both directions use plaintext ATT values of at most 20
-bytes, even with a larger MTU. The ten-byte header carries `00 59`, kind,
-fragment, a 32-bit serial T and a 16-bit submission ID S. T and S are
-little-endian. Each fragment carries up to ten payload bytes. The largest
-payload, the display's attempt number and 65-byte share, takes seven frames
-and fits the 82-byte body budget. Claim and SEC2 can reuse one 82-byte
-reassembly buffer. Give SEC2 exclusive ownership before reassembling the
-reserved HELLO.
+## Status and admission
 
-Discover and Start take fresh increasing serials per connection. Bind each
-fragment to the connection instance, transaction, submission, kind and
-offset. Process controls such as Cancel and Readiness before filtering old
-submissions. Only the first correlated Share A fragment in the entry window
-can open a submission. Debit it before parsing the share. The host increases
-S without wrapping and checks the display's independent attempt count
-(1 through 3). Ignore exact duplicates without restarting timers.
+Request 00 54, reply exactly 19 bytes. Preserve FF 54 00 err. At offsets 0–2 send 00 54 02, 3 state (00 unclaimed, 02 claimed, 03 locked), 4 flags, 5–6 wait LE seconds, 7–14 serialized SEC2 UID, 15–16 session lifetime LE seconds, 17 dflags, 18 eligibility. Preserve SESSION_ACTIVE 02, RESET_PENDING 04, LEGACY_SECRETS 08, ROTATION_SUGGESTED 10 and CONFIG_LOCKED 40. Clear claim mode 01 and fresh 20, retired IDENT/MSD hints and dflags fresh 08. Never emit state 01. Preserve panel/reset/legacy dflags 01/02/04.
 
-The host is A and the display is B in balanced
-[SPAKE2](https://www.rfc-editor.org/rfc/rfc9382.html). Both validate
-uncompressed P-256 shares and use fresh private scalars. The password
-mapping uses [HKDF-SHA-256](https://www.rfc-editor.org/rfc/rfc5869.html)
-with the six digits, a domain label, UID and display nonce. Its low memory
-cost permits constrained displays but offers no memory-hard protection if a
-verifier leaks. Keep digits and intermediate values out of logs and caches.
+Preserve the existing eight SEC2 UID bytes without conversion across upgrades, status, READY, both proof exchanges and saved credentials (SECURITY_V3 §4.3). This includes the ESP32 zero prefix and BG22 big-endian encoding.
 
-The host sends its full HMAC-SHA-256 confirmation first. The display checks
-it before returning its own. Proofs bind the roles, versions, suite, UID,
-both fresh contributions, transaction, timing fields, submission, attempt
-and shares. Use the exact Ready lifetime sent on the wire. After mutual
-confirmation derive separate keys for the 128-bit owner credential, Commit
-and Receipt. The digits never travel over BLE.
+Set flags 80 for implemented R13 claim regardless of current eligibility or link capacity. Disabled builds clear it and zero offsets 5–6 and 18. When clear ignore these fields for R13, never infer eligibility or block ordinary owner login solely on missing capability. During uncertain storage such legacy status can expose only LOCKED. With 80 set, decode eligibility first. Status is advisory, never authorizes deletion, admission or proof.
 
-## Timing
+On recognizable START check unsupported profile/build or inadequate link first. Send REFUSED 09 with zero wait if possible, otherwise close. Reject malformed supported START as ERROR. For supported valid START and capable status use first match below. REFUSED uses the eligibility number. Apply the same order inside a session. A supported valid START on a definitively claimed device gets REFUSED 03 with zero wait. No debit, reservation, drawing or session teardown on refusal.
 
-Use monotonic elapsed time including sleep. Proceed as soon as each step
-is ready. The following limits include scheduling and delivery.
-
-| Phase | Limit |
+| Value | Meaning |
 |---|---|
-| Selection to Ready | Initially 65 s. Once Accepted arrives, use the declared draw maximum (up to 60 s) plus 5 s from the original selection. |
-| Entry | Display grants 120 s from physical completion. Host expiry is first Ready fragment arrival plus reported lifetime minus 2 s once for delivery and submission transit. Both click and first fragment must precede their respective deadlines. |
-| Retry | Send mismatch within 8 s of the first fragment and within 8 s of the click. Reopen within 250 ms of receipt and 1 s of transmission. Keep the later of each old expiry and its new deadline, 32 s from transmission on the display and 30 s from editable input on the host. |
-| Exchange | Accept Commit before 15 s from the first submission fragment, even if entry has since expired. Reserve 1 s for Commit transit. Partial messages expire after 5 s without progress or at the phase deadline, whichever comes first. |
-| Host wait | From the first possible Commit write, allow 5 s for storage and up to 5 s more for recovery. |
-| Verification | On a healthy link with successful storage, verify within 30 s of the correct click. The reserved SEC2 handshake must finish within 8 s of authentication readiness. |
+| 01 | CHECKING_STORAGE, state 03 placeholder. Suspend login, claim and reset advice. Preserve credentials and cursor until later conclusive evaluation. |
+| 02 | Definitive LOCKED, state 03 |
+| 03 | CLAIMED, state 02 |
+| 04 | GENERATION_EXHAUSTED, unclaimed G = 65535 |
+| 05 | BUSY including incomplete exclusion, cleanup or already used connection |
+| 06 | Missing configuration |
+| 07 | Unusable panel |
+| 08 | RATE_LIMITED |
+| 00 | Eligible, status only |
+| 09 | UNSUPPORTED, START refusal only |
 
-## Commit and recovery
+04–08 and 00 require state 00. Only 08 carries positive wait in status/refusal. Compute ceil seconds to the later of rolling availability and fixed cooldown, zero if available. Count at most three admissions aged strictly under 600 s, retained through sleep and disconnect, cleared on cold restart. Settle once on durable ownership or definitive failure. Only if three admissions still in that history have all failed at settlement fix cooldown to settlement + 600 s. Never extend on reads. First two mismatches have zero wait. Third settles before encoding actual admission wait even during cleanup. No timed START.
 
-After verifying the display proof, atomically stage the full UID, 28-byte
-transaction identifier and owner key. Read them back durably before sending
-Commit once. Keep unresolved transactions separate even for the same UID.
-A name or BLE address cannot identify a credential.
+## Exchange rules
 
-**Before handoff**, abort on terminal errors and send Cancel once if still
-connected. **Once Commit may have been sent**, never resend or cancel it.
+Host starts one sleep-inclusive 180000 ms budget on selection before connection, firmware another on admission before drawing. Expiry wins at equality before progress and handoff. No renewal. Keep ordinary SEC2 waits and cap each installation wait and foreground cancellation by the remaining host budget. Fence callbacks on suspension if elapsed sleep is unknown. For known credentials use status first, then ordinary login for claimed or explicit selection for eligible unclaimed. For fresh selection send START directly once unless support already ruled out. Retry connection only before invocation. Correlated unsupported or unknown-command ends selection immediately. Silence consumes remaining time and proves nothing. Disconnect after invocation ends selection. Use a new link for a new selection.
 
-### Host waiting and verification
+Reserve all producers and pin link generation, configuration and G (greatest valid OS2K/OS2S generation including tombstones, default zero). Debit once. Draw a private uniform six-digit code, wait for physical completion and driver retirement, then prepare B1. Immediately before READY enqueue sample R = 180000 minus elapsed ms. Require 1–180000. Freeze accepted R bytes outside the reused buffer for all attempts. Rebuild only on definite rejection after borrow release, resampling R with unchanged B. Never hash a rejected sample. Validate matching profile, full UID against any prior identity, R and canonical B before input. Pin UID otherwise. Preserve any credentials first discovered at READY. Warn against stale glass. R never adjusts either clock.
 
-Measure from the correct click on the host monotonic clock. Complete proof,
-staging and readback by click+14 s and send Commit once by click+15 s.
-Record **Tsend** just before the first possible Commit write, before awaiting
-any fragment send. The display independently checks its strict acceptance
-deadline. Neither acceptance time nor recovery start is signalled.
+Discard stale link/generation callbacks. Close silently on expiry. Close on interleaving before touching borrowed bytes, preserve accepted storage. Require one outstanding operation and transport release before dispatching immediate follow-up. Check phase, header and exact expected ordinal before copying into the single 128-byte body array. Only a valid SUBMIT envelope entering calculation spends an attempt. Only a wrong confirmation with valid point permits MISMATCH. Wipe failed arithmetic, retain digits/H/D/R for corrections, prepare one fresh B and advance once on accepted retry handoff. Validate remaining, wait, length, ordinal and replacement B before reopening input. No fourth B. Consume challenge before PROOF and retain only candidate and binding. Outside Entry a dispatchable stray SUBMIT returns 02 without debit. Serialize against FINISH acceptance. Before acceptance terminate provisional work and clean up once. After acceptance return only the error, preserving writer and private proof. No repeat write or early proof.
 
-At Tsend+5 s change only the local wait to recovery. At Tsend+10 s without
-evidence, end foreground waiting, show **Ownership unconfirmed** and keep the
-pending key. Traffic never resets these waits. Neither boundary interrupts a
-send or verification. Allow prompt exit. While active, continue reconciliation
-in the background.
+## Profile 02, suite 01
 
-If Receipt is missing or invalid, query readiness on the original link and
-T within 1 s of Tsend and every second thereafter. Never overlap a query
-with Commit writes. Even the foreground wait can expire during a slow send.
-If overdue, poll promptly after successful send completion while still
-eligible and record the missed target for qualification. Stop on valid
-Receipt, positive readiness, End, auth 04, send timeout, disconnect or
-click+30 s. Ignore stale replies and retain unresolved credentials.
+Profile and suite are implicit one-byte constants in the context only. ASCII strings have no terminator. || concatenates raw bytes. F concatenates each argument prefixed by its own unsigned 8-byte LE byte count. SHA is SHA-256, MAC is HMAC-SHA-256. HK(I,info,n) is HKDF-SHA-256 with IKM I, 32 zero salt bytes, raw info and n output bytes. Extract with MAC(salt,I), expand with MAC(PRK,previous || info || one-byte counter) starting empty at 01, concatenate and take first n bytes.
 
-The first valid Receipt or positive readiness retires polling and partial
-receipts and starts exactly one fresh `SEC_AUTH` (`0x0056`) HELLO with the
-staged key and original UID. The original live link gets one reserved
-handshake even with a full rate limit. From display readiness, including
-delivery, allow 2 s for first HELLO arrival and 8 s for completion. The first
-accepted fragment consumes the reservation. Poll expiry cannot truncate it.
+Use RFC 9382 §6 P-256 G, order q, distinct M and N as in tests/test_ble_claim_vectors.py. E(P) = 04 || BE32(x) || BE32(y), BE32 is exactly 32 big-endian bytes. Require finite on-curve canonical coordinates below p, reject infinity, equal A and B, identity unmasked or shared points and invalid scalars. Fresh independent uniform x,y in [1,q−1] per attempt by rejection sampling. Display samples uniformly by rejection from 000000 through 999999. Password is exactly six ASCII digits including leading zeroes, stripping only an optional middle space.
 
-Only mutual authentication for the original UID permits promotion. Require
-durable UID and key readback before retiring the pending copy or reporting
-success. Match callbacks by full UID and transaction across restarts.
-If unconfirmed, keep each pending credential for ordinary verification
-with fresh Status on reconnect or after transaction retirement on the same
-link. Never transfer the reservation or automatically start another claim.
-Allow explicit discard with warning or replacement after verification.
+```
+IA = "OD/claim/2/host"
+IB = "OD/claim/2/display" || UID
+wide = HK(password, "OD/claim/2/password" || UID || D, 40)
+w = unsigned_big_endian(wide) mod q                (abort if zero)
+B = E(yG + wN)                                    (sent first)
+A = E(xG + wM)
+K = x(decode(B) − wN) = y(decode(A) − wM)         (matching passwords)
+TT = F(IA, IB, A, B, E(K), BE32(w))
+Ke || Ka = SHA(TT)                                (16 + 16)
+C = F("OD/claim/2/create-owner", IA, IB, 02, 02, 01, UID, H, D, R, i, A, B)
+AAD = SHA(C)
+KcA || KcB = HK(Ka, "OD/claim/2/ConfirmationKeys" || AAD, 32)
+cA = MAC(KcA, TT)
+cB = MAC(KcB, TT)
+J = SHA(F(AAD, cA, cB))
+K_dev = HK(Ke, "OD/claim/2/owner" || J, 16)
+```
 
-### Display ownership and cleanup
+C constants in order are SEC2 version, profile, suite. i is a single byte 01–03. UID/H/D/R are exact 8/12/16/4 bytes. Split confirmation keys equally in order. Each peer uses its own password and K. Compare full 32-byte confirmations in constant time, host proves first. Display releases cB only after verifying cA. Host verifies cB before deriving and staging the candidate. No commit or receipt derivation. Keep secrets and challenge pixels out of logs, caches and persistent display content.
 
-Finish accepted storage even after disconnect. Durable `OS2K` of the expected
-generation commits ownership. Keep conflicting access blocked and readiness
-pending while writing, draining or checking. On ambiguity reconcile without
-waiting for a poll. Require positive evidence that no delayed write can land
-before a fresh recovery pass. Apply the ownership table in Firmware_Unified's
-`docs/SECURITY_V2.md` §10.1 in order, distinguishing I/O errors from missing
-or invalid records. Never retry the write automatically.
+## SEC_AUTH and ownership
 
-On a live transaction, only confirmed absence of a durable new owner permits
-End 08. Only a completed inconclusive pass after writer quiescence permits
-End 09 or auth 04. Elapsed time decides neither. Keep unresolved access
-blocked, retaining the expected generation and pending rate-limit outcome
-through sleep. Resolve that outcome once on evidence. On restart establish
-quiescence and evaluate records afresh without reconstructing the transaction.
+| 0056 sub | Request body | Response body | Bytes |
+|---|---|---|---|
+| 01 HELLO | 02, ceiling[1], Qc[64], Nc[16] | dflags[1], Qd[64], Nd[16] | 82/81 |
+| 02 FINISH | tag_c[16] | tag_d[16], timeout[2] LE seconds | 16/18 |
 
-Budget drain, redraw, retry, release and full reserved verification within
-358 s from admission. Count only qualified overlap. Retire the pending live
-interaction and unused reservation in time for cleanup when both windows
-can no longer fit. Drop live output and reservation immediately on link loss.
-Neither event creates an ownership result. Preserve isolated writer buffers
-until safe release. Late evidence settles ownership without reviving output,
-the reservation, panel work or the link pin.
+Send decimal 86 for ceiling. Validate 85–244 inclusive then discard. Fresh P-256 keys Q = BE32(x) || BE32(y) without 04, validated before ECDH, fresh random nonces. INSTALL = dflags 10 only on the provisional HELLO response, KEY_LEGACY clear there. Require INSTALL before sending installation FINISH and forbid it for ordinary login and recovery or status. Use pinned READY UID for installation and stored UID otherwise. Preserve SECURITY_V3 §§2,9 exactly for the cryptographic calculation.
 
-Restore local content or a status page without exposing setup pixels to
-readback. Cleanup failure cannot undo ownership. Keep the surviving link
-through cleanup and reserved verification.
-At final release rebase idle and absolute connection timers on the verified
-link while preserving the session's authentication lifetime.
+```
+Ta = "OD2/auth" || 02 || dflags || UID || Qc || Qd || Nc || Nd   (178 bytes)
+Dk(k,label,t) = AES128-CMAC(k, 01 || label || 00 || t || 00 80)
+K_ext = Dk(K_dev,"OD2/k-ext",UID)
+PRK = AES128-CMAC(K_ext, BE32(ECDH shared x))
+tag_c = Dk(PRK,"OD2/auth-c",Ta)
+tag_d = Dk(PRK,"OD2/auth-d",Ta)
+```
 
-## Upgrading
+Bind exact received dflags in both proofs. Preserve OD2/h2d, OD2/d2h and OD2/sid via Dk(PRK,label,Ta), session lifetime, counters, replay and sealed transfers.
 
-| Host and firmware | Expected behavior for a new claim |
-|---|---|
-| Both support claim 1 | Use the three actions above. |
-| Legacy host, updated firmware | The host may ask for a power cycle or report an unknown error. Update the host. Each legacy BLE `0x0055` fragment reaching claim dispatch, including Abort and Exit, gets `FF 55 sub 11` before drawing or spending a Start. Use `sub=00` if absent. |
-| Updated host, legacy firmware | Report that compatible firmware is required before Start. Claiming is unavailable if the target has no compatible build. Never fall back to legacy proof. |
-| Both legacy | Existing release behavior continues. |
+Keep FF 56 sub err (absent sub zero). Use 01 malformed including split, bad ceiling or version, 02 bad state, 03 rate limited, 06 unclaimed ordinary login, 07 wrong proof, 08 expired pending, 09 bad point, 0A crypto, 0B storage, 0C busy, 0E locked, 0F wrong transport. Use 11 unsupported whole-value link if reply possible, else close. Malformed current input retires affected pending state. No partial retention. Keep ordinary ten-event rolling 60 s limiter including well-formed HELLOs even when busy and failed proofs. Rate refusal precedes busy and does not count. Only the one owning-link provisional HELLO bypasses that admission and claim busy. Duplicate provisional HELLO after reply gets BUSY preserving pending transcript and expiry. FINISH without a pending HELLO gets BAD_STATE. While pending, FINISH more than 30 seconds after the HELLO reply gets EXPIRED. Before installation acceptance the earlier pending or claim expiry governs. Ordinary stall compensation cannot extend the claim. Claim expiry suppresses even errors.
 
-Publish compatible builds and upgrade guidance together. Make the Python
-library available before its Home Assistant consumer, and provide compatible
-CLI and browser clients before releasing firmware. Check support for the
-specific target and host combination. A version number alone cannot establish
-compatibility. Preserve existing keys, rotation, authenticated release,
-locked state and factory reset behavior throughout the upgrade.
+Before HELLO durably stage and read back by UID and H || D (28 bytes). At serialized installation FINISH acceptance verify the client tag in constant time against the unexpired pending handshake and require elapsed time since admission below 180000 ms. Recheck the intact exclusive reservation, same live link and transaction generations, unchanged configuration revision, unclaimed state, unchanged G below 65535, no pending reset and no other writer. Never rerun START admission or charge another attempt. Consume authorization once, end pending expiry and revoke queued privileges. Write one atomic 28-byte claimed OS2K at G+1. Preserve writer through disconnect, reset and expiry. Follow Firmware_Unified docs/BLE_CLAIM_SEC2_SPEC.md R13, Recovery decision table, including rollback and migration. Require quiescence, independent durable CRC/origin/generation/key match and all required reads before activation and release of tag_d. A different durable owner remains authoritative and gets no installation reply. Inconclusive evidence blocks access and reset. If disconnect, reset or expiry wins before resolution, suppress the reply, abandon the provisional session, close the affected link and leave the writer and ownership decision to the existing evaluator. Late resolution cannot revive a reply. Never repeat the write.
+
+On conclusive installation storage failure while the reply is still live, return SEC_AUTH FINISH STORAGE_ERROR (`FF 56 02 0B`) without a success proof or session. Inconclusive evidence stays with the existing evaluator. No plaintext installation error establishes whether a write landed. Exclude installation from the generic “previous state kept” comment on 0B.
+
+Serialize final enqueue and retries against disconnect, reset and claim expiry. Retry only definite nonacceptance after release while live. On loss of authorization or indeterminate enqueue abandon unsent proof, invalidate session and close. Accepted enqueue is handoff even through later drain. Retire firmware deadline at handoff or abandonment, start cleanup once, preserve borrows and defer secondary repairs until then. Resolve ownership before queued reset, ahead of deferred repairs. Ordinary session clock runs from handoff of the success proof, conflicting commands get sealed BUSY during restoration.
+
+Serialize cancellation with host FINISH invocation. From invocation assume possible delivery even on error. Never resend. Only timely complete verified reply and atomic durable promotion with readback permit success. Replace active credential, remove only matching pending and clear pass under UID lock with operation and revision checks. After possible delivery without verified promotion within the host deadline, close the link, report Ownership unconfirmed and retain the credential for ordinary recovery. On claimed reconnect resume frozen pass or try active then newest pending, persisting cursor. Only correlated ordinary FINISH AUTH_FAILED advances automatically. Pause on ambiguity, permit one explicit next if correlation unavailable. No eviction, polling or automatic fresh pass after exhaustion.

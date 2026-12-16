@@ -9,7 +9,7 @@
  *   image PIPE. A new engineer or an AI agent should be able to implement a
  *   fully-correct client from THIS FILE ALONE, without reading firmware.
  *
- *   OD_PROTOCOL_VERSION 3.0  (MAJOR.MINOR; see VERSIONING POLICY below)
+ *   OD_PROTOCOL_VERSION 4.0  (MAJOR.MINOR; see VERSIONING POLICY below)
  *   LAST CHANGED        2026-12-16
  *
  *   SECTION 11 defines OPENDISPLAY, the standard: the smallest feature set
@@ -58,7 +58,13 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 3.0)
+ *   Unreleased (since 4.0)
+ *     - Clarify historical claim layouts, syntax and retired flags.
+ *
+ *   4.0 (2026-12-16)  -- Direct BLE claim and whole-value SEC_AUTH
+ *     - BREAKING: retire 0x0059, require complete 0x0056 values and
+ *       install ownership via FINISH after 0x005A. SEC_STATUS reuses
+ *       window and render fields only with the new capability.
  *     - Clarify BLE claim host waits, evidence for ownership decisions
  *       and retirement of live resources independently of storage.
  *     - READ_IDENT level 10 covers all applicable unreleased features
@@ -636,7 +642,7 @@
  *       a session and replies in plaintext [0x00][cmd_echo][0xFE]
  *       (RESP_AUTH_REQUIRED). The plaintext set is AUTHENTICATE (0x0050,
  *       refused), FIRMWARE_VERSION, READ_MSD, READ_IDENT and the SEC_*
- *       handshake opcodes (0x0054-0x0056).
+ *       handshake opcodes (0x0054-0x0056), retired 0x0059 and 0x005A.
  *     - The legacy two-byte auth refusal is [0xFE][cmd_echo].
  *
  *   CHUNK BUDGETS (max DATA bytes per frame, image/direct-write path)
@@ -685,9 +691,9 @@
 /* Wire-protocol revision, MAJOR.MINOR. See VERSIONING POLICY in the banner for
  * when to bump which number. This marker describes the spec and is NOT sent on
  * the wire (the negotiated 0x0080 PIPE_VERSION is a separate field). */
-#define OD_PROTOCOL_VERSION_MAJOR      3u
+#define OD_PROTOCOL_VERSION_MAJOR      4u
 #define OD_PROTOCOL_VERSION_MINOR      0u
-#define OD_PROTOCOL_VERSION_STR        "3.0"
+#define OD_PROTOCOL_VERSION_STR        "4.0"
 
 /* ==========================================================================
  * SECTION 1 -- COMMAND OPCODES (16-bit, big-endian on the wire)
@@ -914,7 +920,7 @@
                                                 * driver selected by config packet 0xB3 */
 #define OD_IDENT_FLAG_SEC_V2           0x08u   /* SEC2 module present (every 3.x build) (@since 2.8) */
 #define OD_IDENT_FLAG_CLAIMED          0x10u   /* SEC2 state CLAIMED or LOCKED (@since 2.8) */
-#define OD_IDENT_FLAG_CLAIM_MODE       0x20u   /* in claim mode (@since 2.8) */
+#define OD_IDENT_FLAG_CLAIM_MODE       0x20u   /* retired, clear in 4.0 (@since 2.8) */
 #define OD_IDENT_FLAG_LEGACY_SECRETS   0x40u   /* as OD_SEC2_SFLAG_LEGACY_SECRETS (@since 2.8) */
 
 /* CMD_READ_IDENT tail: longest board name after board_len. */
@@ -1595,17 +1601,17 @@
 /* --------------------------------------------------------------------------
  * @opcode: 0x0054   @name: CMD_SEC_STATUS   @dir: host->device
  * @request:  [0x00][0x54]  (no payload)
- * @response: [0x00][0x54][sec_ver:1][state:1][flags:1][window_s:2 LE][uid:8]
- *              [timeout_s:2 LE][dflags:1][renders_left:1]   (19 bytes)
+ * @response: [0x00][0x54][sec_ver:1][state:1][flags:1][wait_s:2 LE][uid:8]
+ *              [timeout_s:2 LE][dflags:1][eligibility:1]   (19 bytes)
  *            sec_ver      = OD_SEC2_VERSION;
  *            state        = OD_SEC2_STATE_*;
  *            flags        = OD_SEC2_SFLAG_*;
- *            window_s     = 0 for protocol 3.0, reserved for legacy claim mode;
+ *            wait_s       = admission wait in seconds with SFLAG_CLAIM_V2;
  *            uid          = the device identity bound into every transcript;
  *            timeout_s    = lifetime a session opened now gets;
  *            dflags       = OD_SEC2_DFLAG_*;
- *            renders_left = 0 for protocol 3.0. Clear CLAIM_MODE and both
- *                           CLAIM_MODE_FRESH flags (also IDENT and MSD claim bits).
+ *            eligibility  = OD_BLE_CLAIM_REASON_* with SFLAG_CLAIM_V2.
+ *            Without it zero and ignore wait_s and eligibility (SECTION 15).
  * @errors:   [0xFF][0x54][0x00][err], err = OD_SEC_ERR_* (SECTION 4h).
  * @state:    ALWAYS PLAINTEXT and never gated. Unauthenticated, so advisory:
  *            a client uses it to pick its next step and never deletes a key
@@ -1617,42 +1623,25 @@
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x0055   @name: CMD_SEC_CLAIM   @dir: host->device
- * @request:  [0x00][0x55][sub:1][frag:1][chunk...] (withdrawn in 3.0)
+ * @request:  Historical [0x00][0x55][sub][frag][chunk...] withdrawn in 3.0
  * @response: No success response.
- * @errors:   [0xFF][0x55][sub][0x11] once per BLE fragment reaching claim
- *            dispatch, including ABORT, EXIT and unknown subcommands.
+ * @errors:   [0xFF][0x55][sub][0x11] once per dispatchable BLE value,
+ *            including ABORT, EXIT and unknown subcommands.
  *            Echo zero for absent sub. LAN retains WRONG_TRANSPORT.
- * @state:    PLAINTEXT. Reject before reassembly, debit or drawing.
+ * @state:    PLAINTEXT. Reject without parsing, state creation, debit or drawing.
  *            No boot or gesture window. See SECTION 15 for new claims.
- * @targets:  Firmware_Unified with protocol 3.0
+ * @targets:  Firmware_Unified with protocol 3.0 or later
  * @since:    2.8
  * -------------------------------------------------------------------------- */
 #define CMD_SEC_CLAIM                  0x0055u
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x0056   @name: CMD_SEC_AUTH   @dir: host->device
- * @request:  [0x00][0x56][sub:1][frag:1][chunk...]
- *              sub 0x01 HELLO  body [ver=OD_SEC2_VERSION][frag_max:1][Qc:64][Nc:16]  82 B
- *              sub 0x02 FINISH body [tag_c:16]                                      16 B
- * @response: [0x00][0x56][sub:1][frag:1][chunk...]:
- *              HELLO  reply [dflags:1][Qd:64][Nd:16]           81 B
- *              FINISH reply [tag_d:16][timeout_s:2 LE]         18 B
- *            After FINISH a session is live on this connection: every frame
- *            in both directions is a sealed record (SECTION 10).
- * @errors:   [0xFF][0x56][sub][err], err = OD_SEC_ERR_* (SECTION 4h).
- * @state:    PLAINTEXT, BLE only, claimed device only (NOT_CLAIMED otherwise).
- *            Device key plus a fresh ECDH per session (forward secrecy):
- *            Firmware_Unified docs/SECURITY_V2.md section 9.
- *            FRAGMENTS: frag bit 7 = LAST (OD_SEC2_FRAG_LAST), bits 0-6 = index
- *            0, 1, 2 ... in order; the body is the chunks concatenated and has
- *            a fixed length per sub (no length field). frag_max (20..244, the
- *            whole fragment frame incl. the 4 header bytes) is declared in
- *            HELLO. Device->host: every non-LAST fragment carries exactly
- *            frag_max - 4 bytes. Host->device: any split, each non-LAST
- *            fragment >= 1 byte. No notification for a non-LAST fragment;
- *            5 s between fragments or the reassembly is dropped silently.
- *            SECTION 15 reserves one verification after durable claim.
- * @limits:   largest body 82 B; index 127 without LAST is MALFORMED.
+ * @request:  [0x00][0x56][sub][0x80][body] HELLO 82 B or FINISH 16 B
+ * @response: [0x00][0x56][sub][0x80][body] HELLO 81 B or FINISH 18 B
+ * @errors:   [0xFF][0x56][sub][err] (SECTION 4h, SECTION 15)
+ * @state:    PLAINTEXT, BLE only. Ordinary owner login or installation on
+ *            the reserved link. Whole values only. See SECTION 15.
  * @targets:  Firmware_Unified 3.x (all targets)
  * @since:    2.8
  * -------------------------------------------------------------------------- */
@@ -1671,7 +1660,7 @@
  *            work and persists first, then replies. A lost ROTATE reply leaves
  *            the old key in force; the pending key dies with the session.
  *            UNCLAIM scrubs the secrets and the key. It keeps stored
- *            images. Firmware_Unified docs/SECURITY_V2.md section 11.
+ *            images. Firmware_Unified docs/SECURITY_V3.md section 11.
  * @targets:  Firmware_Unified 3.x (all targets)
  * @since:    2.8
  * -------------------------------------------------------------------------- */
@@ -1693,41 +1682,58 @@
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x0059   @name: CMD_BLE_CLAIM   @dir: host->device
- * @request:  [0x00][0x59][kind][fragment][T:4 LE][S:2 LE][chunk:0..10]
- * @response: [0x00][0x59][kind][fragment][T:4 LE][S:2 LE][chunk:0..10]
- * @errors:   Refused, Mismatch, End or Rejected (SECTION 15).
- * @state:    PLAINTEXT before a session. Direct BLE only. See SECTION 15.
- * @limits:   20 bytes per fragment at every MTU.
- * @targets:  Firmware_Unified with qualified BLE claim support
+ * @request:  Withdrawn. Permanently reserved for claim v1.
+ * @response: No success response.
+ * @errors:   [0xFF][0x59][sub][0x11] on BLE, error 0x0F otherwise.
+ * @state:    PLAINTEXT. Echo zero if absent. See SECTION 15.
+ * @targets:  Firmware_Unified
  * @since:    3.0
  * -------------------------------------------------------------------------- */
 #define CMD_BLE_CLAIM                  0x0059u
 
-/* SEC2 shared values (Firmware_Unified docs/SECURITY_V2.md sections 3-11). */
-#define OD_SEC2_VERSION                0x02u   /* sec_ver in SEC_STATUS; ver in BEGIN / HELLO */
+/* --------------------------------------------------------------------------
+ * @opcode: 0x005A   @name: CMD_BLE_CLAIM_V2   @dir: host->device
+ * @request:  [0x00][0x5A][sub][0x80][body] START or SUBMIT
+ * @response: [0x00][0x5A][sub][0x80][body] READY or PROOF
+ * @errors:   Same prefix with REFUSED, MISMATCH or ERROR (SECTION 15).
+ * @state:    PLAINTEXT even inside a session. Direct BLE only.
+ * @targets:  Firmware_Unified (disabled builds refuse START)
+ * @since:    4.0
+ * -------------------------------------------------------------------------- */
+#define CMD_BLE_CLAIM_V2               0x005Au
+
+/* SEC2 shared values (Firmware_Unified docs/SECURITY_V3.md sections 3-11). */
+#define OD_SEC2_VERSION                0x02u   /* sec_ver in SEC_STATUS; ver in HELLO */
 #define OD_SEC2_STATUS_LEN             19u     /* SEC_STATUS response, whole frame */
-#define OD_SEC2_FRAG_LAST              0x80u   /* frag byte bit 7; bits 0-6 = index */
+#define OD_SEC2_WHOLE_VALUE            0x80u   /* exact fourth byte */
+#define OD_SEC2_AUTH_WRITE_MIN         86u
+#define OD_SEC2_AUTH_NOTIFY_MIN        85u
+#define OD_SEC2_AUTH_MTU_MIN           89u
+#define OD_SEC2_AUTH_CEILING_MIN       85u
+#define OD_SEC2_AUTH_CEILING_MAX       244u
 
 /* SEC_STATUS state byte. */
 #define OD_SEC2_STATE_UNCLAIMED        0u
-#define OD_SEC2_STATE_CLAIM_PENDING    1u      /* a claim started on this connection, not confirmed */
+#define OD_SEC2_STATE_CLAIM_PENDING    1u      /* reserved, never emitted */
 #define OD_SEC2_STATE_CLAIMED          2u
-#define OD_SEC2_STATE_LOCKED           3u      /* key unreadable with evidence of a claim: factory reset */
+#define OD_SEC2_STATE_LOCKED           3u      /* check eligibility before interpreting LOCKED */
 
 /* SEC_STATUS flags byte. */
-#define OD_SEC2_SFLAG_CLAIM_MODE       0x01u
+#define OD_SEC2_SFLAG_CLAIM_MODE       0x01u   /* retired, clear in 4.0 */
 #define OD_SEC2_SFLAG_SESSION_ACTIVE   0x02u   /* on this connection */
 #define OD_SEC2_SFLAG_RESET_PENDING    0x04u
 #define OD_SEC2_SFLAG_LEGACY_SECRETS   0x08u   /* unclaimed, stored config holds 2.x secrets */
 #define OD_SEC2_SFLAG_ROTATION_SUGGESTED 0x10u /* key migrated from 2.x */
-#define OD_SEC2_SFLAG_CLAIM_MODE_FRESH 0x20u   /* claim mode of a new device, not the gesture */
+#define OD_SEC2_SFLAG_CLAIM_MODE_FRESH 0x20u   /* retired, clear in 4.0 */
 #define OD_SEC2_SFLAG_CONFIG_LOCKED    0x40u
+#define OD_SEC2_SFLAG_CLAIM_V2         0x80u
 
 /* dflags: device capability byte, in SEC_STATUS and every transcript. */
 #define OD_SEC2_DFLAG_HAS_PANEL        0x01u
 #define OD_SEC2_DFLAG_HAS_RESET_PIN    0x02u
 #define OD_SEC2_DFLAG_KEY_LEGACY       0x04u   /* key migrated from 2.x; always 0 in a claim */
-#define OD_SEC2_DFLAG_CLAIM_MODE_FRESH 0x08u
+#define OD_SEC2_DFLAG_CLAIM_MODE_FRESH 0x08u   /* retired, clear in 4.0 */
+#define OD_SEC2_DFLAG_INSTALL          0x10u   /* provisional HELLO reply only */
 
 /* Sub-opcodes. */
 #define OD_SEC2_CLAIM_BEGIN            0x01u
@@ -2628,13 +2634,13 @@
 #define OD_SEC_ERR_EXPIRED             0x08u   /* step after its timeout: restart */
 #define OD_SEC_ERR_BAD_POINT           0x09u   /* peer public key failed validation */
 #define OD_SEC_ERR_CRYPTO_ERROR        0x0Au   /* device engine failure (RNG, ECC) */
-#define OD_SEC_ERR_STORAGE_ERROR       0x0Bu   /* persisting failed, previous state kept */
+#define OD_SEC_ERR_STORAGE_ERROR       0x0Bu   /* previous state kept except installation (SECTION 15) */
 #define OD_SEC_ERR_BUSY                0x0Cu   /* another long operation: retry */
-#define OD_SEC_ERR_ATTEMPTS_EXHAUSTED  0x0Du   /* third code used: claim mode ends */
+#define OD_SEC_ERR_ATTEMPTS_EXHAUSTED  0x0Du   /* legacy claim only */
 #define OD_SEC_ERR_LOCKED              0x0Eu   /* key unreadable: factory reset */
 #define OD_SEC_ERR_WRONG_TRANSPORT     0x0Fu   /* SEC_CLAIM / AUTH / KEY over LAN */
 #define OD_SEC_ERR_ACCEPT_PENDING      0x10u   /* reserved for legacy physical acceptance */
-#define OD_SEC_ERR_UNSUPPORTED         0x11u   /* withdrawn SEC_CLAIM on BLE */
+#define OD_SEC_ERR_UNSUPPORTED         0x11u   /* retired claim or unsupported AUTH link */
 
 /* --------------------------------------------------------------------------
  * 4f. RAW-SPI errors -- scope: CMD_SPI_RAW (0x0084) ONLY.
@@ -2845,14 +2851,14 @@
  * host->device and 17 B device->host. Empty payloads are legal. Three bad
  * tags tear the session down. Plaintext in every state, inside a session too:
  * AUTHENTICATE, SEC_STATUS, SEC_CLAIM, SEC_AUTH, FIRMWARE_VERSION, READ_MSD,
- * READ_IDENT. BLE_CLAIM is plaintext before a session only (SECTION 15).
+ * READ_IDENT, retired BLE_CLAIM and BLE_CLAIM_V2 (SECTION 15).
  * On a claimed device every other opcode without a live session gets
  * [0x00][cmd_lo][0xFE]. On a claimed
  * device, plaintext LAN answers SESSION_REQUIRED; LAN uses TLS-PSK with a
  * key derived from the device key (SECTION 9 rule 4 applies with that key).
  * 0x0050 on 3.x answers AUTH_STATUS_V2_REQUIRED (claimed) or
  * AUTH_STATUS_NOT_CONFIG (unclaimed). Key derivation, the record rules and
- * the session lifetime: Firmware_Unified docs/SECURITY_V2.md sections 9-12.
+ * the session lifetime: Firmware_Unified docs/SECURITY_V3.md sections 9-12.
  *
  * Record-layer NACKs travel inside a sealed D->H frame as
  * [0xFF][cmd_lo][code]. The gate also sends code 0x00 when it cannot open
@@ -2865,7 +2871,7 @@
 #define OD_SEC_NACK_RECORD             0xF1u   /* record malformed */
 #define OD_SEC_NACK_REPLAY             0xF2u   /* counter not above the last accepted */
 #define OD_SEC_NACK_INTEGRITY          0xF3u   /* tag check failed */
-#define OD_GATE_CLAIM_MODE             0xFDu   /* refused: the device is in claim mode */
+#define OD_GATE_CLAIM_MODE             0xFDu   /* refused during claim exclusion */
 #define OD_SEC2_SEALED_OVERHEAD_H2D    18u     /* cmd 2 + ctr 4 + tag 12 */
 #define OD_SEC2_SEALED_OVERHEAD_D2H    17u     /* status 1 + ctr 4 + tag 12 */
 
@@ -2901,7 +2907,7 @@
  *       id (most BLE APIs strip it: subtract 2). Bytes 2-12 dynamic (zeros
  *       when unused); 13 temperature as (T degC + 40) x 2; 14 battery voltage
  *       low 8 bits, 10 mV units; 15 status: bit 0 battery bit 8, bit 2 legacy
- *       claim mode (clear in spec 3.0), bit 3 session required.
+ *       claim mode (clear since spec 3.0), bit 3 session required.
  *   (2) GATT: service 0x2446 with one characteristic 0x2446 supporting write,
  *       write-without-response and notify. Reply only by notification, and
  *       only once the client enabled it. Support ATT MTU 247 and accept
@@ -2991,7 +2997,7 @@
  *   - SECURITY (SEC2, SECTION 10) signals its state: MSD bit 2 legacy claim,
  *     MSD bit 3 claimed, IDENT flags 0x08 / 0x10 / 0x20, mDNS tls=1 when
  *     claimed, refusals [0x00][cmd_lo][0xFE] and [0xFF][cmd_lo][0xFD]. It
- *     clears legacy claim indicators in spec 3.0 and never gates 0x0043
+ *     clears legacy claim indicators since spec 3.0 and never gates 0x0043
  *     or 0x0046. Third-party firmware may implement it
  *     on the same terms.
  *
@@ -3189,7 +3195,7 @@
  *   extension            adds                                  signal
  *   Compression          zlib mode-0 upload                    0x20 transmission_modes bit 0
  *   Security (SEC2)      sessions, sealed frames, TLS          IDENT flag 0x08
- *   BLE claim (15)       create owner                         SEC2 and matching 0x0059 Status
+ *   BLE claim (15)       create owner                         SEC2, 0x0054 flag 80 or direct 0x005A START
  *   Configuration write  0x0041 / 0x0042 / 0x0045              0x02 firmware_flags
  *                                                              CONFIG_READ_ONLY clear
  *   Pipe transfer        0x0080-0x0082 windowed upload         0x20 transmission_modes bit 4
@@ -4607,493 +4613,355 @@
 #define OD_SLIDESHOW_STATUS_GLASS        0x02u
 
 /* ==========================================================================
- * SECTION 15. Direct BLE claim (spec 3.0, claim version 01, suite 01)
+ * SECTION 15. Direct BLE claim and whole-value SEC_AUTH
  *
- * 15.1 Transport
+ * Protocol 4.0, claim profile 02, suite 01. SEC2 stays at 02. Discovery is
+ * independent of READ_IDENT and mDNS 2.10, PIPE, and the specification version.
+ * Structures 2.21 and stored credentials are unchanged. CMD_BLE_CLAIM and
+ * all BleClaim types, including generated mirrors and field annotations,
+ * describe retired 0059 only. Resolve their OD_BLE_CLAIM_* references using
+ * SECTION 15 of protocol 3.0 (src/opendisplay_protocol.h at f3072d0).
+ * The 4.0 OD_BLE_CLAIM_* constants describe the 005A profile only, including
+ * its SEC_STATUS eligibility. Use CMD_BLE_CLAIM_V2 and the layouts below.
  *
- * A is the host. B is the display. Select, enter the displayed six digits,
- * then click Claim. Work offline without pairing, gesture, reboot or extra
- * confirmation. Require working settings, applied over BLE if necessary.
- * Discovery can aid selection but cannot authorize a claim. Existing owners
- * keep ordinary SEC2. Never downgrade, fall back to 0055 or force reset.
- * Claim exclusion means the claim-mode gates and event suppression apply
- * throughout a live claim even though legacy indicators remain clear.
- * Preserve reset precedence. Maintain BLE and watchdog service throughout.
+ * Upgrade
  *
- * CMD 0059, direct BLE only, plaintext before an owner session. Hex codes,
- * decimal byte lengths. Both directions start 00 59 (request opcode BE, reply
- * ACK and echo), then kind:u8, fragment:u8, T:u32, S:u16, then chunk.
- * Integers unsigned LE except where specified. Every fragment repeats this
- * ten-byte header. Fixed ATT value maximum 20 even at larger MTUs. Fragment
- * low seven bits give chunk index i starting at zero, offset 10i. High bit
- * set exactly on final chunk. Split payload into ten-byte chunks with final
- * 1-10, empty payload uses one 80 fragment. No padding or per-fragment reply.
- * Single complete-frame controls can be handled directly, without touching
- * reassembly.
+ * Update both peers for new claims and storage recovery. Old and new claim
+ * paths never fall back or draw on an incompatible request. Existing owners
+ * keep their keys. Before upgrading firmware verify saved-owner access on a
+ * qualified whole-value host and transport. Legacy clients must send complete
+ * HELLO and FINISH values, declare a receive ceiling of 85–244 bytes and
+ * support effective write/notify/MTU of at least 86/85/89 with notifications
+ * enabled. Update incompatible clients or transports first. Do not reset or
+ * reclaim to upgrade. Claim may remain unavailable even where ordinary login
+ * works.
  *
- * T is a nonzero strictly increasing host request serial for Start and
- * Discover per connection instance, no wrap. Keep highest well-formed Start T
- * even on refusal until disconnect. Ignore repeats and lower values before
- * admission. A higher Start during a live claim gets an ordinary eligibility
- * refusal without changing its binding. Discover also consumes a fresh
- * nonzero serial from the same monotonically increasing sequence. Status
- * echoes that T, never T=S=0. Maintain a separate Discover high-water mark so
- * discovery cannot retire a Start. Only one Discover may be outstanding per
- * link. Do not interleave a Discover with a live transaction on its owning
- * link. Match the response kind, connection generation and outstanding T on
- * every fragment. Retire on completion, cancellation or timeout. A retry uses
- * a new T. Ignore stale fragments before touching any buffer. S=0 outside
- * submissions. S=1..65535 is a host-chosen increasing submission ID with gaps
- * allowed, reserve space for remaining attempts. The device assigns a
- * separate attempt a=1,2,3. Route on transport, actual connection plus
- * generation, live T, S, kind and index before writes. Bind T to the full
- * context below. Neither short ID authenticates traffic.
+ * Old clients may label wait and eligibility as window and renders left, or
+ * interpret CHECKING_STORAGE as locked. Never infer the need for reset from
+ * these hints. Update presentation and recovery together.
  *
- *   Kind direction, name, payload length and fields in wire order.
- *   Bare fields are one byte. Bracketed widths are bytes.
- *   01 A->B Discover        2  v suite
- *   81 B->A Status         14  v suite UID[8] reason wait_s[2] auth
- *   02 A->B Start          10  v suite H[8]
- *   82 B->A Accepted        2  draw_ms[2]
- *   83 B->A Refused         3  reason wait_s[2]
- *   84 B->A Ready          20  D[16] remaining_ms[4]
- *   03 A->B ShareA         65  pA[65]
- *   85 B->A ShareB         66  a pB[65]
- *   04 A->B ConfirmA       32  cA[32]
- *   86 B->A ConfirmB       33  a cB[32]
- *   87 B->A Mismatch        2  a left
- *   05 A->B Cancel          0  (empty)
- *   06 A->B Commit         34  a action tag[32]
- *   88 B->A Receipt        34  a outcome tag[32]
- *   07 A->B ReadinessQuery  0  (empty)
- *   89 B->A Readiness       1  auth
- *   8A B->A End             3  cause wait_s[2]
- *   8B B->A CleanupFailed   0  (empty)
- *   8C B->A RecoveryUpdate  4  reason wait_s[2] auth
- *   8F B->A Rejected        2  request_kind error
+ * Allocation and framing
  *
- * Only 03/85/04/86/87/06/88 use S>0. Controls use S=0, except 8F echoes
- * received T,S even for T=0. Check direction, connection generation, kind
- * and applicable T. Dispatch controls before any submission comparison. In
- * particular 05 and 07 bypass last-S filtering at either peer's current
- * attempt. Handle Cancel even during a partial share, confirmation or commit,
- * invalidate partial bytes if it wins before acceptance, ignore after
- * acceptance. Readiness during a partial commit returns pending without
- * borrowing the buffer or changing its deadline. End is transaction-wide.
- * Ignore packets for retired transactions. Reject unrelated requests without
- * disturbing active work. 8F errors 01 unsupported version/suite/kind, 02
- * malformed, 03 wrong transport, 04 wrong link/state. Drop truncated headers
- * without attribution. Never use 8F in place of a correlated fatal protocol
- * error. No asynchronous plaintext claim frames after SEC2 FINISH. Suppress
- * late notifications, report any subsequent cleanup failure locally. Retain
- * existing plaintext/sealed dispatch rules outside the new command. One
- * 82-byte SEC2 reassembly allocation suffices, even counting all ten header
- * bytes once (maximum 76). Serialize outgoing fragments and buffer ownership
- * through reserved authentication.
+ * Wire constants below are hex, sizes, offsets and times decimal. Concatenate
+ * fields in order. Reserve 0059 permanently, keep 0055 disabled. Return FF 59
+ * sub 11 on each dispatchable retired BLE value, like FF 55 sub 11, absent sub
+ * zero, no parsing or state creation. Wrong transport uses 0F. Never infer a
+ * claim from these errors. 005A is direct BLE only. Parse and answer it as
+ * plaintext even inside a SEC2 session. Never seal, decrypt or consume a
+ * session counter for it. Malformed sealed-looking plaintext gets ERROR 01.
+ * Dispatchable wrong-transport requests get ERROR 0F. A fresh SUBMIT without a
+ * challenge gets ERROR 02. Ignore stale callbacks and late input from retired
+ * interactions.
  *
- * 15.2 Selection through proof
+ * One ATT Write Request and one notification per round. Write Response
+ * acknowledges transport only. Claim and successful AUTH values are 00 cmd sub
+ * 80 body, exact fourth byte and exact length. No splitting,
+ * long/Prepare/Execute writes, reassembly, retransmission or continuation
+ * state. Before invoking and admitting each exchange verify subscription and
+ * effective whole-value capacity on that connection, including API,
+ * characteristic, stack and MTU minus three. Require write/notify/MTU at least
+ * 101/97/104 for claim through installation and 86/85/89 for ordinary login and
+ * recovery. Unknown limits require a qualified guarantee covering both
+ * directions and single-write semantics, including browser/OS/adapter, else
+ * fail locally without probing. These thresholds do not govern other commands.
  *
- * L2 below is the device-wide rolling limit on accepted Starts.
+ * | 005A sub | Direction | Body at zero-based offsets | Bytes |
+ * | 10 START | host | 0 H[12] fresh random, first four bytes are not all zero | 12 |
+ * | 90 READY | display | 0 UID[8], 8 fresh D[16], 24 R[4] LE ms, 28 B1[65] | 93 |
+ * | 91 REFUSED | display | 0 reason, 1 wait[2] LE seconds | 3 |
+ * | 11/12/13 SUBMIT | host | 0 Ai[65], 65 cAi[32] | 97 |
+ * | A1/A2/A3 PROOF | display | 0 cBi[32] | 32 |
+ * | B1/B2/B3 MISMATCH | display | 0 remaining = 3−i, 1 wait[2] LE seconds, 3 next B[65] only for i < 3 | 68/68/3 |
+ * | 9F ERROR | display | 0 offending request sub (zero if absent), 1 terminal reason | 2 |
  *
- * Use a trusted local input path, direct local adapter, durable account- or
- * profile-private store and supported profile. Disable Start if unavailable,
- * proxied or uncertain. Use a persistent trusted origin in browsers,
- * authenticated local TLS with server validation for Home Assistant and a
- * hidden CLI prompt. No code on the command line, in telemetry, screenshots,
- * logs, shell history or persistent storage. Plaintext key storage is
- * permitted. Anyone able to read a key can exercise its authority. Read
- * unchanged SEC_STATUS 0054 (19 bytes), require SEC2 02 and identical eight
- * UID bytes on Status. Never authorize using discovery hints, short name, MAC
- * or status. Unknown, missing or incompatible discovery ends selection
- * without Start. Discover is side-effect free apart from the required bounded
- * recovery trigger. One explicit selection permits one Start with fresh
- * random H. Connect and discover automatically. Display eligibility
- * immediately, refresh automatically on change or wait expiry. Refusal ends
- * selection. Offer a fresh in-app selection of the permitted device, never
- * another automatic Start or mandatory picker.
+ * Slash groups encode i = 1,2,3 respectively. Values avoid v1 kinds 01–07 and
+ * 81–8C,8F. START selects the entire profile, H alone on wire. No Discover,
+ * Accepted, separate IDs, polling, Commit, Receipt, cancel frame, reserved
+ * verification or asynchronous events. Reject unknown, inconsistent,
+ * misdirected or uncorrelated replies. Host cancellation closes the link.
  *
- * Use the same snapshot function for Status and Start. First match wins.
- * Codes 01 locked (factory reset required), 02 checking ownership (includes
- * unresolved I/O), 03 already claimed, 04 busy (includes resources), 05
- * configure first, 06 unusable configuration, 07 L2 wait, 00 eligible.
- * Refused excludes 00. wait_s is ceil of the longer remaining applicable L2
- * wait in seconds for 07 or End, zero otherwise. On 02 return immediately and
- * coalesce one bounded idle recheck for unresolved lookup, including boot
- * errors. Coalesce with an active check. Limit work to one fresh pass after
- * confirmed writer quiescence. On an inconclusive pass report Recovery
- * required (End 09 for a live claim) and stay blocked. No periodic retry,
- * replay or new stored flag.
+ * Terminal reasons reuse SEC error meanings in a separate 005A scope. Use 01
+ * for malformed constant, length, H or unknown sub, 02 for wrong phase or
+ * ordinal, 09 for invalid/equal point or identity after unmasking, 0A for RNG
+ * or arithmetic failure, 0F for wrong transport and 12 for draw failure. Reply
+ * only to a dispatchable request on a live connection, including before
+ * admission. No MISMATCH for these errors. End the affected challenge except
+ * for the accepted-writer rule below. Never emit an error on claim expiry.
  *
- * Status pairs are (reason,auth). Use (02,01) while checking or queued and
- * (02,04) for idle unresolved after a failed pass. Snapshot before queuing
- * work. Even an idle unresolved read requests one fresh pass. Show Checking
- * ownership while that pass is pending. Report (03,02) for claimed and
- * available, (03,01) for claimed but temporarily unavailable. Other reasons
- * take auth=00. Refused carries reason only. Show Checking ownership
- * immediately on Refused 02.
+ * Status and admission
  *
- * For a Status or Refused with 02 retain only a volatile update destination
- * (connection generation, T) per requesting link until the current check
- * settles. Newer requests supersede older destinations. Serialize 8C after
- * the complete initial response on that link. Send it once with the resulting
- * eligibility snapshot, including (02,04) on failure. It echoes the
- * triggering T with S=0. This is completion reporting, never another lookup.
- * Drop on link loss. Hosts keep that correlation only for this update, ignore
- * duplicates and stop automatic reads on final 8C (02,04) or lost update.
- * Allow a separate 364 s host advisory wait from initial Status or Refused.
- * Show Recovery required on an inconclusive update and status unknown on
- * delivery timeout. Retire expired correlations and ignore late updates.
- * This wait neither times the check nor decides ownership. Only a fresh
- * explicit read can request another pass. Do not retain or replay Start.
+ * Request 00 54, reply exactly 19 bytes. Preserve FF 54 00 err. At offsets 0–2
+ * send 00 54 02, 3 state (00 unclaimed, 02 claimed, 03 locked), 4 flags, 5–6
+ * wait LE seconds, 7–14 serialized SEC2 UID, 15–16 session lifetime LE seconds,
+ * 17 dflags, 18 eligibility. Preserve SESSION_ACTIVE 02, RESET_PENDING 04,
+ * LEGACY_SECRETS 08, ROTATION_SUGGESTED 10 and CONFIG_LOCKED 40. Clear claim
+ * mode 01 and fresh 20, retired IDENT/MSD hints and dflags fresh 08. Never emit
+ * state 01. Preserve panel/reset/legacy dflags 01/02/04.
  *
- * While availability is visible, refresh Busy or temporary claimed
- * unavailability with Discover once per second, and L2 wait at countdown
- * expiry. Serialize requests. On either 02 pair in Status or Refused 02 stop
- * those polls and use 8C. On eligibility restore selection without sending
- * Start. Neither readiness polling nor completion reporting initiates storage
- * rechecks.
+ * Preserve the existing eight SEC2 UID bytes without conversion across
+ * upgrades, status, READY, both proof exchanges and saved credentials
+ * (SECURITY_V3 §4.3). This includes the ESP32 zero prefix and BG22 big-endian
+ * encoding.
  *
- * Atomically reserve link, validated effective configuration, panel,
- * workspace and L2 Start. Permit any working custom mapping or factory
- * settings independent of preset and boot age. Keep three uptime timestamps
- * and outcomes, prune ages >=600 s only on admission. Refuse if three remain
- * or cooldown active. Three failures with last minus first Start <600 s
- * impose 600 s from third failure even if oldest now aged out. Pre-acceptance
- * termination fails, durable new owner succeeds, unresolved stays pending
- * until fresh evidence. Preserve through sleep, disconnect and release, clear
- * only on actual restart. Never consult or debit ordinary SEC2 ring.
+ * Set flags 80 for implemented R13 claim regardless of current eligibility or
+ * link capacity. Disabled builds clear it and zero offsets 5–6 and 18. When
+ * clear ignore these fields for R13, never infer eligibility or block ordinary
+ * owner login solely on missing capability. During uncertain storage such
+ * legacy status can expose only LOCKED. With 80 set, decode eligibility first.
+ * Status is advisory, never authorizes deletion, admission or proof.
  *
- * Compute draw_ms from driver upper bounds for the validated effective
- * settings, summing setup, all passes including visible clearing, completion,
- * scheduling, drain and buffer release, rounding up. Use a qualified
- * conservative bound covering those settings when exact bounds unavailable.
- * No new stored field. Require 1..60000. Separately qualify cleanup including
- * one retry and drain. Larger of both <=15000 fast, otherwise <=60000 slow.
- * Missing or excessive bounds block target qualification. From admission
- * enforce declared draw maximum. Host limits selection to Ready to 65000 ms
- * until Accepted, then draw_ms+5000 measured from original selection. Freeze
- * competing work on every transport through cleanup. Generate D and code
- * after admission. Render once, no cache or readback. Signal Ready only on
- * physical completion. On failure End without Ready.
+ * On recognizable START check unsupported profile/build or inadequate link
+ * first. Send REFUSED 09 with zero wait if possible, otherwise close. Reject
+ * malformed supported START as ERROR. For supported valid START and capable
+ * status use first match below. REFUSED uses the eligibility number. Apply the
+ * same order inside a session. A supported valid START on a definitively
+ * claimed device gets REFUSED 03 with zero wait. No debit, reservation, drawing
+ * or session teardown on refusal.
  *
- * Pin the owning BLE connection instance at admission through Drawing,
- * Waiting, Proving, Awaiting commit, live Committing and Recovery, cleanup and the
- * entire reserved handshake until both cleanup and verification end or actual
- * link loss. Suppress local idle, sleep and absolute connection cuts on that
- * link only, including 120 s idle and 300 s absolute cutoffs. Preserve BLE
- * supervision and all phase limits. No keepalive traffic required. At final
- * release, before restoring ordinary timeout checks on the still-live
- * verified link, atomically rebase both the absolute connection-age baseline
- * and the idle activity baseline to the release timestamp. Do this once,
- * preserving the verified SEC2 session and its existing authentication
- * lifetime. Otherwise release the pin without rebasing. Never extend the 358
- * s ceiling from admission, even on repeated traffic. Detached writers
- * and idle rechecks cannot pin the link.
+ * | Value | Meaning |
+ * | 01 | CHECKING_STORAGE, state 03 placeholder. Suspend login, claim and reset advice. Preserve credentials and cursor until later conclusive evaluation. |
+ * | 02 | Definitive LOCKED, state 03 |
+ * | 03 | CLAIMED, state 02 |
+ * | 04 | GENERATION_EXHAUSTED, unclaimed G = 65535 |
+ * | 05 | BUSY including incomplete exclusion, cleanup or already used connection |
+ * | 06 | Missing configuration |
+ * | 07 | Unusable panel |
+ * | 08 | RATE_LIMITED |
+ * | 00 | Eligible, status only |
+ * | 09 | UNSUPPORTED, START refusal only |
  *
- * Use elapsed monotonic milliseconds including sleep. Device expiry =
- * completion +120000. Send 1..120000 remaining_ms at first Ready handoff.
- * Host expiry = first Ready fragment arrival + remaining_ms -2000 (qualify
- * <=1000 delivery including uncertainty and <=1000 next submit transit). This
- * is a conservative host countdown only. Charge those two transit allowances
- * once, with no further subtraction on complete Ready or retry. The device
- * always grants the full 120 s from physical completion. Host checks click
- * time locally and the device independently checks first correlated fragment
- * arrival. Open field on complete Ready. Both entry boundaries exclusive.
- * Accept six ASCII digits with one optional ASCII space between triples
- * removed. Local errors spend nothing. Only explicit Claim sends Share,
- * suppress double submits.
+ * 04–08 and 00 require state 00. Only 08 carries positive wait in
+ * status/refusal. Compute ceil seconds to the later of rolling availability and
+ * fixed cooldown, zero if available. Count at most three admissions aged
+ * strictly under 600 s, retained through sleep and disconnect, cleared on cold
+ * restart. Settle once on durable ownership or definitive failure. Only if
+ * three admissions still in that history have all failed at settlement fix
+ * cooldown to settlement + 600 s. Never extend on reads. First two mismatches
+ * have zero wait. Third settles before encoding actual admission wait even
+ * during cleanup. No timed START.
  *
- * For submission kinds only, on owning link and T, discard lower S, equal
- * retired S and completed earlier message kinds for that submission. For
- * active reassembly ignore identical repeats, reject changed repeats, gaps,
- * inconsistent LAST, lengths and wrong order. No repeat refreshes clocks or
- * triggers work. For unset or greater S only Share A index zero in Waiting
- * before expiry may open a submission. Record S, increment a and start clocks
- * atomically before parsing chunk or validating point, including malformed
- * first payload. New continuation or new submission in Drawing, Proving or
- * Awaiting commit terminates without debit. Never allow a fourth attempt.
- * After acceptance reject further submissions without disturbing storage.
- * Host checks S against the sent ID and a against its submission count,
- * ignores stale responses and
- * aborts on invalid current responses before commit handoff. After handoff
- * use recovery below. Partial messages expire after 5000 ms without progress
- * or phase limit, whichever first.
+ * Exchange rules
  *
- * Share B follows valid A. Host confirms first. Only correct-length wrong cA
- * on a=1,2 permits 87, left=3-a. First successful mismatch handoff m within
- * 8000 ms of first accepted fragment, also qualify <=8000 from click.
- * Otherwise terminate. Device expiry becomes max(old,m+32000) once. Erase
- * submission secrets, retain S, code, pixels, link and T. Immediately reopen
- * after current explicit mismatch only, within 250 ms of receipt and 1000 ms
- * of m including delivery. Host expiry becomes max(old,editable+30000) once.
- * No waiting or redraw. Third mismatch ends. Valid cA retires code
- * immediately and permits cB. Entry expiry never interrupts timely Proving.
- * Commit must be accepted strictly before first accepted fragment +15000
- * including partial frames, staging and transit. Host budgets up to
- * click+14000 for shares, confirmations and staging, reserving 1000 for
- * complete commit delivery. Fail if missing timely proof, never treat silence
- * as mismatch.
+ * Host starts one sleep-inclusive 180000 ms budget on selection before
+ * connection, firmware another on admission before drawing. Expiry wins at
+ * equality before progress and handoff. No renewal. Keep ordinary SEC2 waits
+ * and cap each installation wait and foreground cancellation by the remaining
+ * host budget. Fence callbacks on suspension if elapsed sleep is unknown. For
+ * known credentials use status first, then ordinary login for claimed or
+ * explicit selection for eligible unclaimed. For fresh selection send START
+ * directly once unless support already ruled out. Retry connection only before
+ * invocation. Correlated unsupported or unknown-command ends selection
+ * immediately. Silence consumes remaining time and proves nothing. Disconnect
+ * after invocation ends selection. Use a new link for a new selection.
  *
- * End causes 01 draw failure, 02 expiry, 03 protocol, 04
- * randomness/crypto/point, 05 third mismatch, 06 Cancel, 07 invalid commit,
- * 08 no durable new owner, 09 recovery required. Invalidate promptly and
- * start cleanup on termination. On host terminal error after Start and before
- * commit handoff, serialize abort against handoff, close input, wipe secrets,
- * ignore late staging and callbacks, send Cancel once if still linked without
- * awaiting response. Cancel by T works even before Accepted and during
- * partial submissions. Link loss ends pre-acceptance state. No resumption.
+ * Reserve all producers and pin link generation, configuration and G (greatest
+ * valid OS2K/OS2S generation including tombstones, default zero). Debit once.
+ * Draw a private uniform six-digit code, wait for physical completion and
+ * driver retirement, then prepare B1. Immediately before READY enqueue sample R
+ * = 180000 minus elapsed ms. Require 1–180000. Freeze accepted R bytes outside
+ * the reused buffer for all attempts. Rebuild only on definite rejection after
+ * borrow release, resampling R with unchanged B. Never hash a rejected sample.
+ * Validate matching profile, full UID against any prior identity, R and
+ * canonical B before input. Pin UID otherwise. Preserve any credentials first
+ * discovered at READY. Warn against stale glass. R never adjusts either clock.
  *
- * 15.3 Cryptographic profile
+ * Discard stale link/generation callbacks. Close silently on expiry. Close on
+ * interleaving before touching borrowed bytes, preserve accepted storage.
+ * Require one outstanding operation and transport release before dispatching
+ * immediate follow-up. Check phase, header and exact expected ordinal before
+ * copying into the single 128-byte body array. Only a valid SUBMIT envelope
+ * entering calculation spends an attempt. Only a wrong confirmation with valid
+ * point permits MISMATCH. Wipe failed arithmetic, retain digits/H/D/R for
+ * corrections, prepare one fresh B and advance once on accepted retry handoff.
+ * Validate remaining, wait, length, ordinal and replacement B before reopening
+ * input. No fourth B. Consume challenge before PROOF and retain only candidate
+ * and binding. Outside Entry a dispatchable stray SUBMIT returns 02 without
+ * debit. Serialize against FINISH acceptance. Before acceptance terminate
+ * provisional work and clean up once. After acceptance return only the error,
+ * preserving writer and private proof. No repeat write or early proof.
  *
- * Follow RFC 9382 sections 3-6 and Appendix B balanced SPAKE2, asymmetric
- * roles host A and display B, P-256 standard generator G, order q and
- * distinct section 6 P-256 M,N in published order. No suite negotiation. All
- * labels ASCII case-sensitive without NUL. || concatenates. F(z)=LE64(byte
- * length)||z, and fields(...) concatenates F of each argument. Use exact wire
- * bytes for integers. KDF(input,info,n) is RFC 5869 HKDF-SHA-256 Extract with
- * absent salt (32 zero bytes), then Expand to n bytes. MAC is HMAC-SHA-256,
- * all 32 bytes, constant-time comparison.
+ * Profile 02, suite 01
  *
- *  Require healthy cryptographic randomness. Sample fresh 16-byte display
- * transaction nonce D per acceptance and eight-byte H per selection. Durable
- * host transaction identifier = T||H||D (28 bytes), scoped by full UID.
- * Uniform code by sampling 20 bits and rejecting >=1000000, zero-pad to six
- * digits. No logs, test scalars or persistent pixels in image caches.
+ * Profile and suite are implicit one-byte constants in the context only. ASCII
+ * strings have no terminator. || concatenates raw bytes. F concatenates each
+ * argument prefixed by its own unsigned 8-byte LE byte count. SHA is SHA-256,
+ * MAC is HMAC-SHA-256. HK(I,info,n) is HKDF-SHA-256 with IKM I, 32 zero salt
+ * bytes, raw info and n output bytes. Extract with MAC(salt,I), expand with
+ * MAC(PRK,previous || info || one-byte counter) starting empty at 01,
+ * concatenate and take first n bytes.
  *
- * Password mapping w = OS2IP(KDF(digits,"OD/claim/1/password"||UID||D,40))
- * mod q, unsigned big-endian. Abort on zero. Use constant-time reduction.
- * Wide input limits reduction bias. This departs from section 3.2 memory-hard
- * guidance to fit small volatile workspaces. Public context separates
- * transactions but HKDF is cheap and gives no memory-hard protection if a
- * verifier leaks. Rely on SPAKE2 for passive transcript resistance and
- * submission and Start limits for online guesses.
+ * Use RFC 9382 §6 P-256 G, order q, distinct M and N as in
+ * tests/test_ble_claim_vectors.py. E(P) = 04 || BE32(x) || BE32(y), BE32 is
+ * exactly 32 big-endian bytes. Require finite on-curve canonical coordinates
+ * below p, reject infinity, equal A and B, identity unmasked or shared points
+ * and invalid scalars. Fresh independent uniform x,y in [1,q−1] per attempt by
+ * rejection sampling. Display samples uniformly by rejection from 000000
+ * through 999999. Password is exactly six ASCII digits including leading
+ * zeroes, stripping only an optional middle space.
  *
- * Fresh private x,y every submission by rejection sampling 32-byte unsigned
- * BE integers in [1,q-1]. A sends pA=xG+wM. B sends pB=yG+wN. A computes
- * K=x(pB-wN), B computes K=y(pA-wM). Require canonical 04||X[32]||Y[32] with
- * BE coordinates below field prime and on P-256, nonidentity, for shares and
- * K. Cofactor one. Reject identity unmasked points, reflected shares,
- * compressed, malformed and noncanonical inputs. Abort on arithmetic or
- * generator failure. Use constant-time secret operations.
+ * IA = "OD/claim/2/host"
+ * IB = "OD/claim/2/display" || UID
+ * wide = HK(password, "OD/claim/2/password" || UID || D, 40)
+ * w = unsigned_big_endian(wide) mod q                (abort if zero)
+ * B = E(yG + wN)                                    (sent first)
+ * A = E(xG + wM)
+ * K = x(decode(B) − wN) = y(decode(A) − wM)         (matching passwords)
+ * TT = F(IA, IB, A, B, E(K), BE32(w))
+ * Ke || Ka = SHA(TT)                                (16 + 16)
+ * C = F("OD/claim/2/create-owner", IA, IB, 02, 02, 01, UID, H, D, R, i, A, B)
+ * AAD = SHA(C)
+ * KcA || KcB = HK(Ka, "OD/claim/2/ConfirmationKeys" || AAD, 32)
+ * cA = MAC(KcA, TT)
+ * cB = MAC(KcB, TT)
+ * J = SHA(F(AAD, cA, cB))
+ * K_dev = HK(Ke, "OD/claim/2/owner" || J, 16)
  *
- * IA="OD/host", IB="OD/display"||UID. TT=fields(IA,IB,pA,pB,K,BE32bytes(w)).
- * Ke||Ka=SHA256(TT), first and last 16 bytes.
- * C=fields("OD/claim/1/create-owner",IA,IB,02,v,suite,UID,T,H,D,
- *          draw_ms,remaining_ms,S,a,pA,pB).
- * Literal 02 is one SEC2 version octet. Bind exactly the Ready value sent,
- * never a local countdown. AAD=SHA256(C). Use streaming hashes where needed.
+ * C constants in order are SEC2 version, profile, suite. i is a single byte
+ * 01–03. UID/H/D/R are exact 8/12/16/4 bytes. Split confirmation keys equally
+ * in order. Each peer uses its own password and K. Compare full 32-byte
+ * confirmations in constant time, host proves first. Display releases cB only
+ * after verifying cA. Host verifies cB before deriving and staging the
+ * candidate. No commit or receipt derivation. Keep secrets and challenge pixels
+ * out of logs, caches and persistent display content.
  *
- * KcA||KcB=KDF(Ka,"ConfirmationKeys"||AAD,32), split 16+16. cA=MAC(KcA,TT),
- * cB=MAC(KcB,TT). B verifies cA before emitting cB. A verifies cB before
- * staging. No other Ka use. Define J=SHA256(fields(AAD,cA,cB)). After
- * successful confirmation derive owner=KDF(Ke,"OD/claim/1/owner"||J,16),
- * kc=KDF(Ke,"OD/claim/1/commit"||J,32),
- * kr=KDF(Ke,"OD/claim/1/receipt"||J,32).
+ * SEC_AUTH and ownership
  *
- * action=01 (install), outcome=01 (durable), both one byte. Commit tag
- * U=MAC(kc,fields("OD/claim/1/A-to-B",J,T,S,a,action)). Receipt tag
- * V=MAC(kr,fields("OD/claim/1/B-to-A",J,T,S,a,U,outcome)). Require exact
- * constants, identity and active phase. No authenticated negative receipt.
- * Wipe scratch before ownership storage, retain U and only needed keys, wipe
- * each at last use. Wipe failed exchange material on every exit.
+ * | 0056 sub | Request body | Response body | Bytes |
+ * | 01 HELLO | 02, ceiling[1], Qc[64], Nc[16] | dflags[1], Qd[64], Nd[16] | 82/81 |
+ * | 02 FINISH | tag_c[16] | tag_d[16], timeout[2] LE seconds | 16/18 |
  *
- * 15.4 Commit and recovery
+ * Send decimal 86 for ceiling. Validate 85–244 inclusive then discard. Fresh
+ * P-256 keys Q = BE32(x) || BE32(y) without 04, validated before ECDH, fresh
+ * random nonces. INSTALL = dflags 10 only on the provisional HELLO response,
+ * KEY_LEGACY clear there. Require INSTALL before sending installation FINISH
+ * and forbid it for ordinary login and recovery or status. Use pinned READY UID
+ * for installation and stored UID otherwise. Preserve SECURITY_V3 §§2,9 exactly
+ * for the cryptographic calculation.
  *
- * After both proofs atomically stage the UID, transaction identifier and
- * owner key in local storage (plaintext permitted), read back durably and
- * hand off commit once. Keep separate candidates per UID and transaction,
- * protect against stale callbacks. From possible handoff onward never cancel,
- * resend or infer failure from silence. Device serializes validated complete
- * commit against Cancel, expiry, disconnect, reset, release and concurrent
- * writes. Recheck live link, T, S, a, reservation and UNCLAIMED. On
- * acceptance finish despite disconnect. Existing durable OS2K with expected
- * generation commits ownership. Keep all SEC2 ownership rows, migration,
- * reset ordering, rotation and release unchanged.
+ * Ta = "OD2/auth" || 02 || dflags || UID || Qc || Qd || Nc || Nd   (178 bytes)
+ * Dk(k,label,t) = AES128-CMAC(k, 01 || label || 00 || t || 00 80)
+ * K_ext = Dk(K_dev,"OD2/k-ext",UID)
+ * PRK = AES128-CMAC(K_ext, BE32(ECDH shared x))
+ * tag_c = Dk(PRK,"OD2/auth-c",Ta)
+ * tag_d = Dk(PRK,"OD2/auth-d",Ta)
  *
- * On the host monotonic clock Tsend is the first possible Commit write,
- * before awaiting any fragment send. Neither device acceptance nor recovery
- * start is signalled. Wait 5000 ms from Tsend for storage, then up to 5000
- * more for recovery. At Tsend+5000 change only the local wait. At Tsend+10000
- * without evidence end foreground waiting, show Ownership unconfirmed and
- * retain the pending credential. Neither boundary interrupts a send or
- * verification or restarts on traffic. Allow prompt exit. While active,
- * continue reconciliation in the background within the original poll window.
+ * Bind exact received dflags in both proofs. Preserve OD2/h2d, OD2/d2h and
+ * OD2/sid via Dk(PRK,label,Ta), session lifetime, counters, replay and sealed
+ * transfers.
  *
- * Serialize the accepted writer and block conflicting access until resolved.
- * No elapsed time proves completion, cancellation or failure. On uncertainty
- * reconcile without waiting for a poll. Never retry the write automatically.
- * Keep writer buffers valid until safe release. Require positive evidence
- * the writer finished or drained and no delayed write can land before a fresh
- * recovery pass. Apply Firmware_Unified docs/SECURITY_V2.md section 10.1 in
- * order on completed reads. Distinguish I/O errors from absent or invalid
- * records. Resolve pending L2 exactly once, including on a later idle recheck.
- * A matching durable new owner succeeds. A conclusive decision without
- * that owner fails, with End 08 on a live transaction and no receipt or
- * reserved HELLO. Evaluate the L2 cooldown rule at resolution.
+ * Keep FF 56 sub err (absent sub zero). Use 01 malformed including split, bad
+ * ceiling or version, 02 bad state, 03 rate limited, 06 unclaimed ordinary
+ * login, 07 wrong proof, 08 expired pending, 09 bad point, 0A crypto, 0B
+ * storage, 0C busy, 0E locked, 0F wrong transport. Use 11 unsupported
+ * whole-value link if reply possible, else close. Malformed current input
+ * retires affected pending state. No partial retention. Keep ordinary ten-event
+ * rolling 60 s limiter including well-formed HELLOs even when busy and failed
+ * proofs. Rate refusal precedes busy and does not count. Only the one
+ * owning-link provisional HELLO bypasses that admission and claim busy.
+ * Duplicate provisional HELLO after reply gets BUSY preserving pending
+ * transcript and expiry. FINISH without a pending HELLO gets BAD_STATE. While
+ * pending, FINISH more than 30 seconds after the HELLO reply gets EXPIRED.
+ * Before installation acceptance the earlier pending or claim expiry governs.
+ * Ordinary stall compensation cannot extend the claim. Claim expiry suppresses
+ * even errors.
  *
- * Only a completed inconclusive recovery pass after quiescence permits
- * End 09 or auth 04. Wipe temporary secrets promptly. Retain the access
- * block, expected generation and pending L2 across sleep until resolved.
- * On restart establish backend quiescence and evaluate records anew. Block
- * uncertain boot reads and allow priority 02 rechecks even without L2.
- * Never recreate L2 history or the transaction, receipt or reservation.
- * On durable ownership revoke previous privileges and queued work everywhere
- * before readiness or lifting exclusions.
+ * Before HELLO durably stage and read back by UID and H || D (28 bytes). At
+ * serialized installation FINISH acceptance verify the client tag in constant
+ * time against the unexpired pending handshake and require elapsed time since
+ * admission below 180000 ms. Recheck the intact exclusive reservation, same
+ * live link and transaction generations, unchanged configuration revision,
+ * unclaimed state, unchanged G below 65535, no pending reset and no other
+ * writer. Never rerun START admission or charge another attempt. Consume
+ * authorization once, end pending expiry and revoke queued privileges. Write
+ * one atomic 28-byte claimed OS2K at G+1. Preserve writer through disconnect,
+ * reset and expiry. Follow Firmware_Unified docs/BLE_CLAIM_SEC2_SPEC.md R13,
+ * Recovery decision table, including rollback and migration. Require
+ * quiescence, independent durable CRC/origin/generation/key match and all
+ * required reads before activation and release of tag_d. A different durable
+ * owner remains authoritative and gets no installation reply. Inconclusive
+ * evidence blocks access and reset. If disconnect, reset or expiry wins before
+ * resolution, suppress the reply, abandon the provisional session, close the
+ * affected link and leave the writer and ownership decision to the existing
+ * evaluator. Late resolution cannot revive a reply. Never repeat the write.
  *
- * auth=00 unavailable, 01 pending, 02 ready for ordinary authentication, 03
- * ready with unused reservation on this original T and link only (Status
- * reports 02 instead on that link), 04 terminal unresolved. Readiness query
- * uses live committing T. Return pending while writing, draining or checking,
- * 03 at durable activation on the surviving live transaction and 04 only
- * for the inconclusive result above. Reconnects use Status and ordinary
- * authentication. Wait automatically if exclusive panel work prevents it.
+ * On conclusive installation storage failure while the reply is still live,
+ * return SEC_AUTH FINISH STORAGE_ERROR (FF 56 02 0B) without a success proof or
+ * session. Inconclusive evidence stays with the existing evaluator. No
+ * plaintext installation error establishes whether a write landed. Exclude
+ * installation from the generic “previous state kept” comment on 0B.
  *
- * Send Receipt at readiness on the live transaction without waiting for
- * cleanup. If missing, query on the original link and T within 1000 ms of
- * Tsend then every 1000 until valid receipt, positive readiness, terminal
- * result, disconnect or click+30000. Never interleave queries with Commit
- * writes. If overdue, query promptly after successful send completion while
- * polling remains live. Record missed delivery targets in qualification.
- * On send timeout or link loss retire the host exchange and retain the
- * pending credential. Never resend Commit. Parse 07/89 directly outside
- * reassembly even with a partial 88. Pending neither discards valid partial
- * bytes nor extends their timeout. On a gap, conflicting duplicate, invalid
- * length, LAST, attempt, outcome, tag or partial timeout discard the receipt
- * and ignore further 88 for this T. Continue scheduled polls, including on
- * malformed or lost readiness responses. Ignore unrelated fragments and exact
- * duplicates. Terminal 04 or End stops polling and retains the staged
- * credential. First positive signal starts exactly one ordinary fresh 0056
- * HELLO using the staged key and original UID. Atomically stop polling,
- * retire pending notifications, discard any partial receipt and give 0056
- * exclusive reassembly priority. Device must accept reserved HELLO ahead of
- * unsent receipt fragments or readiness replies, abandoning their remaining
- * output and releasing buffers before the first 0056 write. Already queued
- * claim fragments are ignored by the host. Neither late 0059 frames nor other
- * links may modify or reset HELLO or FINISH reassembly. Retain 0056 framing
- * and bodies (HELLO 82/81, FINISH 16/18). Accept first HELLO fragment on
- * original live link even with full ring, consume once even on failure,
- * exempt entire handshake from ring. Require arrival <=2000 ms and completion
- * <=8000 ms from readiness, including delivery. Poll cutoff never truncates
- * it. Lose reservation on disconnect or restart. Subsequent handshakes use
- * ordinary deadlines and ring.
+ * Serialize final enqueue and retries against disconnect, reset and claim
+ * expiry. Retry only definite nonacceptance after release while live. On loss
+ * of authorization or indeterminate enqueue abandon unsent proof, invalidate
+ * session and close. Accepted enqueue is handoff even through later drain.
+ * Retire firmware deadline at handoff or abandonment, start cleanup once,
+ * preserve borrows and defer secondary repairs until then. Resolve ownership
+ * before queued reset, ahead of deferred repairs. Ordinary session clock runs
+ * from handoff of the success proof, conflicting commands get sealed BUSY
+ * during restoration.
  *
- * Only successful mutual SEC2 authentication for original UID permits
- * promotion and success. Promote only the matching transaction by full UID.
- * Require durable readback of that UID and key before retiring the pending
- * copy. Keep the verified session for protected traffic. Require
- * success within 30000 ms of correct click on a healthy link with successful
- * storage. Otherwise show Ownership unconfirmed and retain staged key across
- * restarts. Ignore stale replies after polling ends. Use fresh Status and
- * ordinary verification when available on reconnect or on the same link
- * after transaction retirement. Never interleave Discover with a live claim.
- * Allow explicit discard with warning, supersede only after verified
- * replacement. Never start another claim automatically.
- *
- * Budget drain, redraw, retry, release and the full reserved verification
- * window within 358 s from admission. Count overlap only where qualified.
- * While ownership is pending retire the live interaction and any unused
- * reservation in time for cleanup when a new full verification window and
- * cleanup can no longer fit. Never shorten a handshake. On link loss retire
- * live output and reservation immediately. Suppress retired output without
- * generating End or auth results. In both cases keep accepted storage and
- * its access block independent. Late evidence updates ownership and L2
- * without reviving the pin, receipt, reservation or panel work.
- *
- * Send 8B on cleanup exhaustion when still linked and before SEC2 FINISH.
- * Restore validated local non-setup content or status page. Drain immediately
- * on cancellation, start redraw within 1000 ms of live termination, retirement or
- * storage resolution, whichever comes first, including drain. Overlap only
- * with independent resources and proven BLE service, otherwise start
- * immediately upon reserved verification ending and within its eight-second
- * bound. Include drain and one retry in
- * original cleanup budget. Release panel at completion or exhaustion, no
- * sticky error or ownership rollback. Retain generation and inhibit retention
- * sleep until cleanup and reserved verification both end. Bound live claim
- * occupancy by 358 s. Release only resources proven idle.
+ * Serialize cancellation with host FINISH invocation. From invocation assume
+ * possible delivery even on error. Never resend. Only timely complete verified
+ * reply and atomic durable promotion with readback permit success. Replace
+ * active credential, remove only matching pending and clear pass under UID lock
+ * with operation and revision checks. After possible delivery without verified
+ * promotion within the host deadline, close the link, report Ownership
+ * unconfirmed and retain the credential for ordinary recovery. On claimed
+ * reconnect resume frozen pass or try active then newest pending, persisting
+ * cursor. Only correlated ordinary FINISH AUTH_FAILED advances automatically.
+ * Pause on ambiguity, permit one explicit next if correlation unavailable. No
+ * eviction, polling or automatic fresh pass after exhaustion.
  * ========================================================================== */
-/* SECTION 15. Independent of the SEC2 and spec versions. */
-#define OD_BLE_CLAIM_VERSION                    1u
-#define OD_BLE_CLAIM_SUITE                      1u
-#define OD_BLE_CLAIM_HEADER_LEN                 10u
-#define OD_BLE_CLAIM_CHUNK_MAX                  10u
-#define OD_BLE_CLAIM_FRAME_MAX                  20u
-#define OD_BLE_CLAIM_PAYLOAD_MAX                66u
-#define OD_BLE_CLAIM_TRANSACTION_ID_LEN         28u
-#define OD_BLE_CLAIM_ATTEMPTS                   3u
-#define OD_BLE_CLAIM_FRAG_LAST                  0x80u
-#define OD_BLE_CLAIM_FRAG_INDEX_MASK            0x7Fu
-#define OD_BLE_CLAIM_ACTION_INSTALL             0x01u
-#define OD_BLE_CLAIM_OUTCOME_DURABLE            0x01u
-#define OD_BLE_CLAIM_KIND_DISCOVER              0x01u
-#define OD_BLE_CLAIM_KIND_STATUS                0x81u
-#define OD_BLE_CLAIM_KIND_START                 0x02u
-#define OD_BLE_CLAIM_KIND_ACCEPTED              0x82u
-#define OD_BLE_CLAIM_KIND_REFUSED               0x83u
-#define OD_BLE_CLAIM_KIND_READY                 0x84u
-#define OD_BLE_CLAIM_KIND_SHARE_A               0x03u
-#define OD_BLE_CLAIM_KIND_SHARE_B               0x85u
-#define OD_BLE_CLAIM_KIND_CONFIRM_A             0x04u
-#define OD_BLE_CLAIM_KIND_CONFIRM_B             0x86u
-#define OD_BLE_CLAIM_KIND_MISMATCH              0x87u
-#define OD_BLE_CLAIM_KIND_CANCEL                0x05u
-#define OD_BLE_CLAIM_KIND_COMMIT                0x06u
-#define OD_BLE_CLAIM_KIND_RECEIPT               0x88u
-#define OD_BLE_CLAIM_KIND_READINESS_QUERY       0x07u
-#define OD_BLE_CLAIM_KIND_READINESS             0x89u
-#define OD_BLE_CLAIM_KIND_END                   0x8Au
-#define OD_BLE_CLAIM_KIND_CLEANUP_FAILED        0x8Bu
-#define OD_BLE_CLAIM_KIND_RECOVERY_UPDATE       0x8Cu
-#define OD_BLE_CLAIM_KIND_REJECTED              0x8Fu
+#define OD_BLE_CLAIM_VERSION                      2u
+#define OD_BLE_CLAIM_SUITE                        1u
+#define OD_BLE_CLAIM_HEADER_LEN                   4u
+#define OD_BLE_CLAIM_WRITE_MIN                    101u
+#define OD_BLE_CLAIM_NOTIFY_MIN                   97u
+#define OD_BLE_CLAIM_MTU_MIN                      104u
+#define OD_BLE_CLAIM_TRANSACTION_ID_LEN           28u
+#define OD_BLE_CLAIM_ATTEMPTS                     3u
+#define OD_BLE_CLAIM_DEADLINE_MS                  180000u
 
-#define OD_BLE_CLAIM_DISCOVER_LEN               2u
-#define OD_BLE_CLAIM_STATUS_LEN                 14u
-#define OD_BLE_CLAIM_START_LEN                  10u
-#define OD_BLE_CLAIM_ACCEPTED_LEN               2u
-#define OD_BLE_CLAIM_REFUSED_LEN                3u
-#define OD_BLE_CLAIM_READY_LEN                  20u
-#define OD_BLE_CLAIM_SHARE_A_LEN                65u
-#define OD_BLE_CLAIM_SHARE_B_LEN                66u
-#define OD_BLE_CLAIM_CONFIRM_A_LEN              32u
-#define OD_BLE_CLAIM_CONFIRM_B_LEN              33u
-#define OD_BLE_CLAIM_MISMATCH_LEN               2u
-#define OD_BLE_CLAIM_CANCEL_LEN                 0u
-#define OD_BLE_CLAIM_COMMIT_LEN                 34u
-#define OD_BLE_CLAIM_RECEIPT_LEN                34u
-#define OD_BLE_CLAIM_READINESS_QUERY_LEN        0u
-#define OD_BLE_CLAIM_READINESS_LEN              1u
-#define OD_BLE_CLAIM_END_LEN                    3u
-#define OD_BLE_CLAIM_CLEANUP_FAILED_LEN         0u
-#define OD_BLE_CLAIM_RECOVERY_UPDATE_LEN        4u
-#define OD_BLE_CLAIM_REJECTED_LEN               2u
+#define OD_BLE_CLAIM_KIND_START                   0x10u
+#define OD_BLE_CLAIM_KIND_READY                   0x90u
+#define OD_BLE_CLAIM_KIND_REFUSED                 0x91u
+#define OD_BLE_CLAIM_KIND_SUBMIT_1                0x11u
+#define OD_BLE_CLAIM_KIND_SUBMIT_2                0x12u
+#define OD_BLE_CLAIM_KIND_SUBMIT_3                0x13u
+#define OD_BLE_CLAIM_KIND_PROOF_1                 0xA1u
+#define OD_BLE_CLAIM_KIND_PROOF_2                 0xA2u
+#define OD_BLE_CLAIM_KIND_PROOF_3                 0xA3u
+#define OD_BLE_CLAIM_KIND_MISMATCH_1              0xB1u
+#define OD_BLE_CLAIM_KIND_MISMATCH_2              0xB2u
+#define OD_BLE_CLAIM_KIND_MISMATCH_3              0xB3u
+#define OD_BLE_CLAIM_KIND_ERROR                   0x9Fu
 
-#define OD_BLE_CLAIM_REASON_ELIGIBLE            0x00u
-#define OD_BLE_CLAIM_REASON_LOCKED              0x01u
-#define OD_BLE_CLAIM_REASON_CHECKING            0x02u
-#define OD_BLE_CLAIM_REASON_CLAIMED             0x03u
-#define OD_BLE_CLAIM_REASON_BUSY                0x04u
-#define OD_BLE_CLAIM_REASON_CONFIGURE           0x05u
-#define OD_BLE_CLAIM_REASON_UNUSABLE            0x06u
-#define OD_BLE_CLAIM_REASON_WAIT                0x07u
+/* Body lengths exclude the four-byte header. */
+#define OD_BLE_CLAIM_START_LEN                    12u
+#define OD_BLE_CLAIM_READY_LEN                    93u
+#define OD_BLE_CLAIM_REFUSED_LEN                  3u
+#define OD_BLE_CLAIM_SUBMIT_LEN                   97u
+#define OD_BLE_CLAIM_PROOF_LEN                    32u
+#define OD_BLE_CLAIM_MISMATCH_RETRY_LEN           68u
+#define OD_BLE_CLAIM_MISMATCH_FINAL_LEN           3u
+#define OD_BLE_CLAIM_ERROR_LEN                    2u
 
-#define OD_BLE_CLAIM_AUTH_UNAVAILABLE           0x00u
-#define OD_BLE_CLAIM_AUTH_PENDING               0x01u
-#define OD_BLE_CLAIM_AUTH_READY                 0x02u
-#define OD_BLE_CLAIM_AUTH_RESERVED              0x03u
-#define OD_BLE_CLAIM_AUTH_UNRESOLVED            0x04u
+#define OD_BLE_CLAIM_REASON_ELIGIBLE              0x00u
+#define OD_BLE_CLAIM_REASON_CHECKING_STORAGE      0x01u
+#define OD_BLE_CLAIM_REASON_LOCKED                0x02u
+#define OD_BLE_CLAIM_REASON_CLAIMED               0x03u
+#define OD_BLE_CLAIM_REASON_GENERATION_EXHAUSTED  0x04u
+#define OD_BLE_CLAIM_REASON_BUSY                  0x05u
+#define OD_BLE_CLAIM_REASON_CONFIGURE             0x06u
+#define OD_BLE_CLAIM_REASON_UNUSABLE              0x07u
+#define OD_BLE_CLAIM_REASON_RATE_LIMITED          0x08u
+#define OD_BLE_CLAIM_REASON_UNSUPPORTED           0x09u
 
-#define OD_BLE_CLAIM_END_DRAW                   0x01u
-#define OD_BLE_CLAIM_END_EXPIRED                0x02u
-#define OD_BLE_CLAIM_END_PROTOCOL               0x03u
-#define OD_BLE_CLAIM_END_CRYPTO                 0x04u
-#define OD_BLE_CLAIM_END_MISMATCH               0x05u
-#define OD_BLE_CLAIM_END_CANCEL                 0x06u
-#define OD_BLE_CLAIM_END_COMMIT                 0x07u
-#define OD_BLE_CLAIM_END_NO_OWNER               0x08u
-#define OD_BLE_CLAIM_END_RECOVERY               0x09u
-
-#define OD_BLE_CLAIM_ERROR_UNSUPPORTED          0x01u
-#define OD_BLE_CLAIM_ERROR_MALFORMED            0x02u
-#define OD_BLE_CLAIM_ERROR_TRANSPORT            0x03u
-#define OD_BLE_CLAIM_ERROR_STATE                0x04u
+#define OD_BLE_CLAIM_ERROR_MALFORMED              0x01u
+#define OD_BLE_CLAIM_ERROR_STATE                  0x02u
+#define OD_BLE_CLAIM_ERROR_BAD_POINT              0x09u
+#define OD_BLE_CLAIM_ERROR_CRYPTO                 0x0Au
+#define OD_BLE_CLAIM_ERROR_TRANSPORT              0x0Fu
+#define OD_BLE_CLAIM_ERROR_DRAW                   0x12u
 
 #endif /* OPENDISPLAY_PROTOCOL_H */

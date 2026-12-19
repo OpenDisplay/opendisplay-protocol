@@ -61,12 +61,13 @@
  *   4.1 (2026-12-19)  -- STORE mutations on unclaimed displays
  *     - ADDITIVE: an unclaimed display accepts ADOPT, INITIALIZE,
  *       WRITE_START, DISPLAY, ERASE, ERASE_ALL and SLIDESHOW_CONFIG in
- *       plaintext over BLE, outside claim mode. Earlier firmware refuses
- *       them with FORBIDDEN; 13.2 says how a host tells. Legacy 0x0049
- *       ERASE and a 0x004A arm follow on an adopted store. Anyone in
- *       Bluetooth range of an unclaimed display can replace or erase its
- *       stored images. Claimed displays are unchanged. No opcode, layout
- *       or READ_IDENT level changes.
+ *       plaintext over BLE or LAN, outside claim mode. A claimed display
+ *       also accepts them over LAN TLS. Earlier firmware refuses both
+ *       with FORBIDDEN; 13.2 says how a host tells. Legacy 0x0049
+ *       ERASE and a 0x004A arm follow on an unclaimed display's adopted
+ *       store. Anyone in Bluetooth range of an unclaimed display, or on
+ *       its network, can replace or erase its stored images. No opcode,
+ *       layout or READ_IDENT level changes.
  *     - Clarify historical claim layouts, syntax and retired flags.
  *
  *   4.0 (2026-12-16)  -- Direct BLE claim and whole-value SEC_AUTH
@@ -3944,33 +3945,35 @@
  *
  * Apply generic dispatcher and session gates before handling any request.
  * LIST, INFO, SLOT_LIST, SLOT_DETAIL and SLIDESHOW_INFO use those ordinary
- * gates. All other recognized subcommands arrive over BLE, outside claim
- * mode, and need authorization:
- *   - CLAIMED: a live sealed SEC2 owner session.
- *   - UNCLAIMED: none. Accept them in plaintext from the connected peer.
+ * gates. All other recognized subcommands arrive outside claim mode and
+ * need authorization:
+ *   - CLAIMED: a live sealed SEC2 owner session over BLE, or a completed
+ *     LAN TLS session, whose key only the owner has.
+ *   - UNCLAIMED: none. Accept them in plaintext from the connected BLE or
+ *     LAN peer.
  *   - LOCKED: never authorized.
- * If the generic gates admit the frame but authorization fails, including
- * for every other origin, return FORBIDDEN before examining its
- * body or querying media or offer state. Advertise only operations
+ * If the generic gates admit the frame but authorization fails, return
+ * FORBIDDEN before examining its body or querying media or offer state. Advertise only operations
  * for which these rules can be met.
  *
- * RISK: anyone in Bluetooth range of an unclaimed display can replace or
- * erase its stored images, initialize its raw store and change its
- * slideshow. Claim the display to prevent this. A host SHOULD say so
+ * RISK: anyone in Bluetooth range of an unclaimed display, or on its
+ * network, can replace or erase its stored images, initialize its raw
+ * store and change its slideshow. Claim the display to prevent this. A host SHOULD say so
  * before it stores images on an unclaimed display.
  *
- * On an unclaimed display the BLE connection takes the place of the
- * session wherever this section and 13.3 refer to one: bindings, the
- * initialization offer and an upload belong to it and end with it. Any
+ * Over LAN, and over BLE to an unclaimed display, the connection takes
+ * the place of the session wherever this section and 13.3 refer to one:
+ * bindings, the initialization offer and an upload belong to it and end
+ * with it. LAN has no PIPE, so INFO omits WRITE_PIPE there. Any
  * claim ends them too, from the moment its ownership record can be
  * written. Adopted stores and their images survive a claim.
  *
  * Firmware before 4.1 returns FORBIDDEN for these subcommands while
- * unclaimed. To tell, a host sends an empty ADOPT, [00][58][05]: it
+ * unclaimed and over LAN. To tell, a host sends an empty ADOPT, [00][58][05]: it
  * changes nothing, and gives FORBIDDEN on that firmware and MALFORMED or
  * UNSUPPORTED on later firmware. An INFO offering ADOPT or INITIALIZE
- * over plaintext shows the same. After FORBIDDEN, claim the display
- * before using these subcommands.
+ * on that connection shows the same. After FORBIDDEN, use a sealed BLE
+ * owner session, claiming the display first if needed.
  *
  * SECTION 14.1 gives the slideshow subcommands' admission rules.
  * For the other subcommands, take the first applicable refusal in this order.
@@ -4112,8 +4115,8 @@
  *   7. An absent offer, or one for another R, gives CONFIRMATION.
  *   8. MTU if the reply cannot fit.
  * Recheck the authorization immediately before the first write: the same
- * live owner session, or the same connection to a display that is still
- * UNCLAIMED. A
+ * live owner session, or the same connection with its authorization
+ * unchanged. A
  * cached address supplies no erase authority.
  *
  * On admission, under exclusive ownership: erase and verify the whole
@@ -4201,7 +4204,7 @@
  * END and completion framing (0x0071/0x0072 for Direct or Drive,
  * 0x0081/0x0082 for PIPE; 0x73/0x74 completion). Bind the reference,
  * exact operation and requester through commit. The requester is the
- * owner session, or the connection while the display stays UNCLAIMED; if
+ * owner session, or the connection while its authorization lasts; if
  * it ends before END acceptance, publish nothing. Loss of continuity aborts
  * safely and cannot authorize reopening elsewhere. Accept no replacement
  * START on the owning connection while the qualified transfer can still

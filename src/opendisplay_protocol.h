@@ -9,8 +9,8 @@
  *   image PIPE. A new engineer or an AI agent should be able to implement a
  *   fully-correct client from THIS FILE ALONE, without reading firmware.
  *
- *   OD_PROTOCOL_VERSION 4.0  (MAJOR.MINOR; see VERSIONING POLICY below)
- *   LAST CHANGED        2026-12-16
+ *   OD_PROTOCOL_VERSION 4.1  (MAJOR.MINOR; see VERSIONING POLICY below)
+ *   LAST CHANGED        2026-12-19
  *
  *   SECTION 11 defines OPENDISPLAY, the standard: the smallest feature set
  *   every display and every client supports. SECTION 12 defines multi-pass
@@ -58,7 +58,15 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 4.0)
+ *   4.1 (2026-12-19)  -- STORE mutations on unclaimed displays
+ *     - ADDITIVE: an unclaimed display accepts ADOPT, INITIALIZE,
+ *       WRITE_START, DISPLAY, ERASE, ERASE_ALL and SLIDESHOW_CONFIG in
+ *       plaintext over BLE, outside claim mode. Earlier firmware refuses
+ *       them with FORBIDDEN; 13.2 says how a host tells. Legacy 0x0049
+ *       ERASE and a 0x004A arm follow on an adopted store. Anyone in
+ *       Bluetooth range of an unclaimed display can replace or erase its
+ *       stored images. Claimed displays are unchanged. No opcode, layout
+ *       or READ_IDENT level changes.
  *     - Clarify historical claim layouts, syntax and retired flags.
  *
  *   4.0 (2026-12-16)  -- Direct BLE claim and whole-value SEC_AUTH
@@ -692,8 +700,8 @@
  * when to bump which number. This marker describes the spec and is NOT sent on
  * the wire (the negotiated 0x0080 PIPE_VERSION is a separate field). */
 #define OD_PROTOCOL_VERSION_MAJOR      4u
-#define OD_PROTOCOL_VERSION_MINOR      0u
-#define OD_PROTOCOL_VERSION_STR        "4.0"
+#define OD_PROTOCOL_VERSION_MINOR      1u
+#define OD_PROTOCOL_VERSION_STR        "4.1"
 
 /* ==========================================================================
  * SECTION 1 -- COMMAND OPCODES (16-bit, big-endian on the wire)
@@ -977,8 +985,9 @@
  *     OWNERSHIP rule below changes none of them.
  *   - OWNERSHIP: on an adopted store (13.5), ERASE and a PRELOAD arm
  *     refuse with RESP_AUTH_REQUIRED, [0x00][cmd_lo][0xFE], unless the
- *     device is CLAIMED and the request passed the session gate
- *     (SECTION 10). No legacy command erases or programs a raw store's
+ *     device is UNCLAIMED, or is CLAIMED and the request passed the
+ *     session gate (SECTION 10). If the mark cannot be read, only the
+ *     CLAIMED case is admitted. No legacy command erases or programs a raw store's
  *     format sector, which holds its layout and marks, or a card's
  *     /OD/OWNER.ODM.
  *   - DIGEST = CRC-32/ISO-HDLC (zlib.crc32: reflected poly 0xEDB88320, init
@@ -1146,8 +1155,9 @@
  *            mounted, invalid slot index, stored upload in progress, or
  *            read-only mount, reserved member or erase/deletion failure.
  *            For legacy refusals, see the image-store family banner.
- *            An adopted store gives [0x00][0x49][0xFE] without an owner
- *            session (family banner, OWNERSHIP).
+ *            An adopted store on a claimed device gives
+ *            [0x00][0x49][0xFE] without an owner session (family
+ *            banner, OWNERSHIP).
  * @timing:   BLOCKING. Raw single-slot ERASE erases the full stride.
  *            From INFO, wait max(10 s, slot_stride/4096 x 0.4 s + 20 s).
  *            Raw FLASH_ERASE_ALL erases and verifies each 4 KiB header
@@ -1204,8 +1214,8 @@
  * @response: [00][4A][H] for an arm and [00][4A] for disarm.
  * @errors:   [FF][4A] for refusal or a malformed length or shape. Only
  *            the exact three-byte FF form disarms. An arm on an adopted
- *            store gives [00][4A][FE] without an owner session (family
- *            banner, OWNERSHIP). Existing gates precede all checks.
+ *            store of a claimed device gives [00][4A][FE] without an
+ *            owner session (family banner, OWNERSHIP). Existing gates precede all checks.
  * @state:    One arm per requesting origin and connection generation.
  *            Reconnecting creates a new generation even on a reused handle.
  *            A successful arm replaces only that owner's arm and neither
@@ -2658,7 +2668,7 @@
 #define OD_ERR_STORE_UNKNOWN_STORE      0x03u /* unknown configured ID */
 #define OD_ERR_STORE_UNAVAILABLE        0x04u /* medium or operation temporarily unavailable */
 #define OD_ERR_STORE_STALE              0x05u /* reference expired or changed */
-#define OD_ERR_STORE_FORBIDDEN          0x06u /* no authorized owner or policy refusal */
+#define OD_ERR_STORE_FORBIDDEN          0x06u /* requester not authorized or policy refusal */
 #define OD_ERR_STORE_BUSY               0x07u /* conflicting ownership or work */
 #define OD_ERR_STORE_CONFLICT           0x08u /* destination state or guard mismatch */
 #define OD_ERR_STORE_CAPACITY           0x09u /* insufficient image or ownership mark capacity */
@@ -3934,12 +3944,33 @@
  *
  * Apply generic dispatcher and session gates before handling any request.
  * LIST, INFO, SLOT_LIST, SLOT_DETAIL and SLIDESHOW_INFO use those ordinary
- * gates. All other recognized subcommands require CLAIMED and a live
- * sealed SEC2 BLE owner session outside claim mode. If the generic gates
- * admit the frame
- * but owner authorization fails, return FORBIDDEN before examining its
+ * gates. All other recognized subcommands arrive over BLE, outside claim
+ * mode, and need authorization:
+ *   - CLAIMED: a live sealed SEC2 owner session.
+ *   - UNCLAIMED: none. Accept them in plaintext from the connected peer.
+ *   - LOCKED: never authorized.
+ * If the generic gates admit the frame but authorization fails, including
+ * for every other origin, return FORBIDDEN before examining its
  * body or querying media or offer state. Advertise only operations
  * for which these rules can be met.
+ *
+ * RISK: anyone in Bluetooth range of an unclaimed display can replace or
+ * erase its stored images, initialize its raw store and change its
+ * slideshow. Claim the display to prevent this. A host SHOULD say so
+ * before it stores images on an unclaimed display.
+ *
+ * On an unclaimed display the BLE connection takes the place of the
+ * session wherever this section and 13.3 refer to one: bindings, the
+ * initialization offer and an upload belong to it and end with it. Any
+ * claim ends them too, from the moment its ownership record can be
+ * written. Adopted stores and their images survive a claim.
+ *
+ * Firmware before 4.1 returns FORBIDDEN for these subcommands while
+ * unclaimed. To tell, a host sends an empty ADOPT, [00][58][05]: it
+ * changes nothing, and gives FORBIDDEN on that firmware and MALFORMED or
+ * UNSUPPORTED on later firmware. An INFO offering ADOPT or INITIALIZE
+ * over plaintext shows the same. After FORBIDDEN, claim the display
+ * before using these subcommands.
  *
  * SECTION 14.1 gives the slideshow subcommands' admission rules.
  * For the other subcommands, take the first applicable refusal in this order.
@@ -3996,8 +4027,8 @@
  * binding or run against another medium. No writes to the medium on
  * refused admission.
  *
- * ADOPT requires a current unadopted binding and an explicit owner decision
- * made after INFO. Confirm compatible layout and proven media identity with
+ * ADOPT requires a current unadopted binding and an explicit human
+ * decision made after INFO. Confirm compatible layout and proven media identity with
  * read-only inspection. Write a fresh ADOPTED mark with a new nonce and
  * verify it uncached under 13.5, then ACK with a fresh binding for the
  * same ID. Preserve every image byte: on a raw store ADOPT programs one
@@ -4034,22 +4065,22 @@
  * invalidation of R also clear it. Other subcommands leave it unchanged.
  * Before the host sends INITIALIZE, it MUST identify the specific device,
  * location, observed state and destructive effect, including whether it
- * asks for SCRUB, to the human owner and obtain explicit consent. The host
- * tells the owner when earlier matching
+ * asks for SCRUB, to the human user and obtain explicit consent. The host
+ * tells the user when earlier matching
  * configuration or firmware could recover existing images before offering
  * initialization of an incompatible layout. The device enforces no
  * consent window; a host may expire its own prompt. If the session has
  * read INFO for another store since, re-read INFO and send only when R
- * and state match what the owner saw. Never retry INITIALIZE
+ * and state match what the user saw. Never retry INITIALIZE
  * automatically.
  *
  * The body is exactly R, expected_state and options. expected_state is
- * the INFO state the owner saw: BLANK, FOREIGN or INCOMPATIBLE. Options
+ * the INFO state the user saw: BLANK, FOREIGN or INCOMPATIBLE. Options
  * bit 0 (OD_STORE_INITIALIZE_SCRUB) asks for a scrub; bits 1-7 are
  * reserved and must be zero. Any other length, state value or a reserved
  * option bit is MALFORMED, so nine- and ten-byte bodies are refused. 0x07
  * is reserved and gives UNSUPPORTED. A generic gate refusal or FORBIDDEN
- * leaves the offer in place. Once owner authorization passes and the
+ * leaves the offer in place. Once authorization passes and the
  * subcommand is recognized
  * as INITIALIZE, consume the session's offer before checking the body.
  * The same attempt may use the consumed offer. Every refusal of that
@@ -4080,7 +4111,9 @@
  *      gives CONFLICT.
  *   7. An absent offer, or one for another R, gives CONFIRMATION.
  *   8. MTU if the reply cannot fit.
- * Recheck the live owner session immediately before the first write. A
+ * Recheck the authorization immediately before the first write: the same
+ * live owner session, or the same connection to a display that is still
+ * UNCLAIMED. A
  * cached address supplies no erase authority.
  *
  * On admission, under exclusive ownership: erase and verify the whole
@@ -4167,7 +4200,9 @@
  * Following acceptance, use only that transfer family's existing DATA,
  * END and completion framing (0x0071/0x0072 for Direct or Drive,
  * 0x0081/0x0082 for PIPE; 0x73/0x74 completion). Bind the reference,
- * exact operation and owner through commit. Loss of continuity aborts
+ * exact operation and requester through commit. The requester is the
+ * owner session, or the connection while the display stays UNCLAIMED; if
+ * it ends before END acceptance, publish nothing. Loss of continuity aborts
  * safely and cannot authorize reopening elsewhere. Accept no replacement
  * START on the owning connection while the qualified transfer can still
  * receive DATA. Another origin cannot replace the qualified transfer.
@@ -4423,7 +4458,7 @@
  * draw without reportable qualified identity remains a valid legacy
  * operation.
  *
- * SLIDESHOW_CONFIG requires a sealed SEC2 BLE owner session as in 13.2.
+ * SLIDESHOW_CONFIG requires the authorization of 13.2.
  * After authorization, invalid mode, count, length, duplicate IDs or FF
  * produce MALFORMED. After syntax checks return UNSUPPORTED if the capability
  * is absent, UNKNOWN_STORE for an unconfigured ID, CAPACITY if the device
@@ -4453,12 +4488,17 @@
  * direction never infer continuity from the slot number or digest alone.
  * An ORDERED list change without a mode change leaves glass evidence intact.
  *
- * A new or upgraded device without a saved preference for its current
- * claim uses LEGACY. Preference storage is independent of the board config
+ * A preference belongs to the claim, or to the unclaimed period, in which
+ * it was saved. A device without a saved preference for its current one
+ * uses LEGACY. So a claimed display uses LEGACY until its owner saves a
+ * preference, and unclaiming never restores one saved by an owner or
+ * before the claim. A preference saved while unclaimed carries an
+ * integrity check but proves no author; never accept it while claimed. Preference storage is independent of the board config
  * blob, image media and the factory-reset stage. Ordinary config
  * write, CONFIG_CLEAR, reboot and media change preserve the preference.
  * A downgraded device uses legacy behavior. On re-upgrade restore a saved
- * preference only if continuity of the claim that saved it can be proven.
+ * preference only if continuity of the claim or unclaimed period that
+ * saved it can be proven.
  * Ordinary key rotation under this contract preserves the preference.
  * A removed location remains an unavailable entry and never identifies a
  * different endpoint. Unclaim restores LEGACY as part of the key scrub,

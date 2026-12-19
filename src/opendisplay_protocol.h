@@ -65,9 +65,10 @@
  *       also accepts them over LAN TLS. Earlier firmware refuses both
  *       with FORBIDDEN; 13.2 says how a host tells. Legacy 0x0049
  *       ERASE and a 0x004A arm follow on an unclaimed display's adopted
- *       store. Anyone in Bluetooth range of an unclaimed display, or on
- *       its network, can replace or erase its stored images. No opcode,
- *       layout or READ_IDENT level changes.
+ *       store, or one whose ownership mark cannot be read. Anyone in
+ *       Bluetooth range of an unclaimed display, or on its network, can
+ *       replace or erase its stored images. No opcode, layout or
+ *       READ_IDENT level changes.
  *     - Clarify historical claim layouts, syntax and retired flags.
  *
  *   4.0 (2026-12-16)  -- Direct BLE claim and whole-value SEC_AUTH
@@ -987,8 +988,8 @@
  *   - OWNERSHIP: on an adopted store (13.5), ERASE and a PRELOAD arm
  *     refuse with RESP_AUTH_REQUIRED, [0x00][cmd_lo][0xFE], unless the
  *     device is UNCLAIMED, or is CLAIMED and the request passed the
- *     session gate (SECTION 10). If the mark cannot be read, only the
- *     CLAIMED case is admitted. No legacy command erases or programs a raw store's
+ *     session gate (SECTION 10). A store whose mark cannot be read counts
+ *     as adopted here. No legacy command erases or programs a raw store's
  *     format sector, which holds its layout and marks, or a card's
  *     /OD/OWNER.ODM.
  *   - DIGEST = CRC-32/ISO-HDLC (zlib.crc32: reflected poly 0xEDB88320, init

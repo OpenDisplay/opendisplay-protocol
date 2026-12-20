@@ -58,6 +58,11 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
+ *   Unreleased (since 4.1)
+ *     - Clarify SECTION 15: the display enforces the claim and SEC_AUTH link
+ *       minimums. A host that cannot read its limits sends the request and
+ *       handles the refusal. No wire change.
+ *
  *   4.1 (2026-12-19)  -- STORE mutations on unclaimed displays
  *     - ADDITIVE: an unclaimed display accepts ADOPT, INITIALIZE,
  *       WRITE_START, DISPLAY, ERASE, ERASE_ALL and SLIDESHOW_CONFIG in
@@ -4672,8 +4677,8 @@
  *
  * Update both peers for new claims and storage recovery. Old and new claim
  * paths never fall back or draw on an incompatible request. Existing owners
- * keep their keys. Before upgrading firmware verify saved-owner access on a
- * qualified whole-value host and transport. Legacy clients must send complete
+ * keep their keys. Before upgrading firmware verify saved-owner access with a
+ * host that sends whole values. Legacy clients must send complete
  * HELLO and FINISH values, declare a receive ceiling of 85–244 bytes and
  * support effective write/notify/MTU of at least 86/85/89 with notifications
  * enabled. Update incompatible clients or transports first. Do not reset or
@@ -4701,13 +4706,16 @@
  * acknowledges transport only. Claim and successful AUTH values are 00 cmd sub
  * 80 body, exact fourth byte and exact length. No splitting,
  * long/Prepare/Execute writes, reassembly, retransmission or continuation
- * state. Before invoking and admitting each exchange verify subscription and
- * effective whole-value capacity on that connection, including API,
- * characteristic, stack and MTU minus three. Require write/notify/MTU at least
- * 101/97/104 for claim through installation and 86/85/89 for ordinary login and
- * recovery. Unknown limits require a qualified guarantee covering both
- * directions and single-write semantics, including browser/OS/adapter, else
- * fail locally without probing. These thresholds do not govern other commands.
+ * state. Before admitting each exchange the display verifies subscription and
+ * effective whole-value capacity on that connection, including characteristic,
+ * stack and MTU minus three. Require write/notify/MTU at least 101/97/104 for
+ * claim through installation and 86/85/89 for ordinary login and recovery.
+ * Below them it refuses START with REFUSED 09 and SEC_AUTH with error 11, or
+ * closes the link when no reply fits. The host enables notifications first and
+ * need not know its limits: many platforms cannot report them. Such a refusal
+ * says nothing about the key. Keep every saved credential, do not advance to
+ * another and reconnect before trying again. These thresholds do not govern
+ * other commands.
  *
  * | 005A sub | Direction | Body at zero-based offsets | Bytes |
  * | 10 START | host | 0 H[12] fresh random, first four bytes are not all zero | 12 |

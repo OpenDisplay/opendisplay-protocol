@@ -9,8 +9,8 @@
  *   image PIPE. A new engineer or an AI agent should be able to implement a
  *   fully-correct client from THIS FILE ALONE, without reading firmware.
  *
- *   OD_PROTOCOL_VERSION 4.1  (MAJOR.MINOR; see VERSIONING POLICY below)
- *   LAST CHANGED        2026-12-19
+ *   OD_PROTOCOL_VERSION 4.2  (MAJOR.MINOR; see VERSIONING POLICY below)
+ *   LAST CHANGED        2026-12-21
  *
  *   SECTION 11 defines OPENDISPLAY, the standard: the smallest feature set
  *   every display and every client supports. SECTION 12 defines multi-pass
@@ -58,7 +58,11 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 4.1)
+ *   Unreleased (since 4.2)
+ *
+ *   4.2 (2026-12-21)  -- Optional compact BLE handshakes
+ *     - ADDITIVE: negotiate SEC_AUTH and BLE claim fragment sizes
+ *       directly in START and HELLO. Preserve whole-mode traffic.
  *     - Clarify SECTION 15: the display enforces the claim and SEC_AUTH link
  *       minimums. A host that cannot read its limits sends the request and
  *       handles the refusal. No wire change.
@@ -707,8 +711,8 @@
  * when to bump which number. This marker describes the spec and is NOT sent on
  * the wire (the negotiated 0x0080 PIPE_VERSION is a separate field). */
 #define OD_PROTOCOL_VERSION_MAJOR      4u
-#define OD_PROTOCOL_VERSION_MINOR      1u
-#define OD_PROTOCOL_VERSION_STR        "4.1"
+#define OD_PROTOCOL_VERSION_MINOR      2u
+#define OD_PROTOCOL_VERSION_STR        "4.2"
 
 /* ==========================================================================
  * SECTION 1 -- COMMAND OPCODES (16-bit, big-endian on the wire)
@@ -1654,11 +1658,11 @@
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x0056   @name: CMD_SEC_AUTH   @dir: host->device
- * @request:  [0x00][0x56][sub][0x80][body] HELLO 82 B or FINISH 16 B
- * @response: [0x00][0x56][sub][0x80][body] HELLO 81 B or FINISH 18 B
+ * @request:  [0x00][0x56][sub][frag][chunk] HELLO 82 B or FINISH 16 B
+ * @response: [0x00][0x56][sub][frag][chunk] HELLO 81 B or FINISH 18 B
  * @errors:   [0xFF][0x56][sub][err] (SECTION 4h, SECTION 15)
  * @state:    PLAINTEXT, BLE only. Ordinary owner login or installation on
- *            the reserved link. Whole values only. See SECTION 15.
+ *            the reserved link. See SECTION 15 for compact mode.
  * @targets:  Firmware_Unified 3.x (all targets)
  * @since:    2.8
  * -------------------------------------------------------------------------- */
@@ -1710,8 +1714,8 @@
 
 /* --------------------------------------------------------------------------
  * @opcode: 0x005A   @name: CMD_BLE_CLAIM_V2   @dir: host->device
- * @request:  [0x00][0x5A][sub][0x80][body] START or SUBMIT
- * @response: [0x00][0x5A][sub][0x80][body] READY or PROOF
+ * @request:  [0x00][0x5A][sub][frag][chunk] START or SUBMIT
+ * @response: [0x00][0x5A][sub][frag][chunk] READY or PROOF
  * @errors:   Same prefix with REFUSED, MISMATCH or ERROR (SECTION 15).
  * @state:    PLAINTEXT even inside a session. Direct BLE only.
  * @targets:  Firmware_Unified (disabled builds refuse START)
@@ -1722,7 +1726,10 @@
 /* SEC2 shared values (Firmware_Unified docs/SECURITY_V3.md sections 3-11). */
 #define OD_SEC2_VERSION                0x02u   /* sec_ver in SEC_STATUS; ver in HELLO */
 #define OD_SEC2_STATUS_LEN             19u     /* SEC_STATUS response, whole frame */
-#define OD_SEC2_WHOLE_VALUE            0x80u   /* exact fourth byte */
+#define OD_SEC2_WHOLE_VALUE            0x80u   /* unsplit fourth byte */
+#define OD_SEC2_FRAG_MAX_MIN           20u     /* ATT value including header */
+#define OD_SEC2_FRAG_MAX_MAX           244u
+#define OD_SEC2_FRAGMENT_GAP_MS        5000u   /* between host writes */
 #define OD_SEC2_AUTH_WRITE_MIN         86u
 #define OD_SEC2_AUTH_NOTIFY_MIN        85u
 #define OD_SEC2_AUTH_MTU_MIN           89u
@@ -4662,9 +4669,9 @@
 #define OD_SLIDESHOW_STATUS_GLASS        0x02u
 
 /* ==========================================================================
- * SECTION 15. Direct BLE claim and whole-value SEC_AUTH
+ * SECTION 15. Direct BLE claim and SEC_AUTH
  *
- * Protocol 4.0, claim profile 02, suite 01. SEC2 stays at 02. Discovery is
+ * Protocol 4.2, claim profile 02, suite 01. SEC2 stays at 02. Discovery is
  * independent of READ_IDENT and mDNS 2.10, PIPE, and the specification version.
  * Structures 2.21 and stored credentials are unchanged. CMD_BLE_CLAIM and
  * all BleClaim types, including generated mirrors and field annotations,
@@ -4702,23 +4709,53 @@
  * challenge gets ERROR 02. Ignore stale callbacks and late input from retired
  * interactions.
  *
- * One ATT Write Request and one notification per round. Write Response
- * acknowledges transport only. Claim and successful AUTH values are 00 cmd sub
- * 80 body, exact fourth byte and exact length. No splitting,
- * long/Prepare/Execute writes, reassembly, retransmission or continuation
- * state. Before admitting each exchange the display verifies subscription and
- * effective whole-value capacity on that connection, including characteristic,
- * stack and MTU minus three. Require write/notify/MTU at least 101/97/104 for
+ * Whole mode uses one ATT Write Request and one notification per round with
+ * header 00 cmd sub 80. Require write/notify/MTU at least 101/97/104 for
  * claim through installation and 86/85/89 for ordinary login and recovery.
- * Below them it refuses START with REFUSED 09 and SEC_AUTH with error 11, or
- * closes the link when no reply fits. The host enables notifications first and
- * need not know its limits: many platforms cannot report them. Such a refusal
- * says nothing about the key. Keep every saved credential, do not advance to
- * another and reconnect before trying again. These thresholds do not govern
- * other commands.
+ * The display checks subscription, characteristic, stack and negotiated MTU
+ * on the live link.
+ *
+ * For protocol 4.2 the host selects frag_max from the negotiated ATT MTU
+ * minus three, capped at 244 bytes. Use 20 when unknown. Enable
+ * notifications first. SEC_STATUS is unchanged. Below 101 append frag_max
+ * after H in START and keep that ceiling through installation. Otherwise
+ * retain the 12-byte START. HELLO carries frag_max at body offset 1,
+ * possibly in the second write. Whole HELLO still accepts legacy ceilings
+ * 85–244. The ceiling is excluded from cryptographic inputs. Never retry
+ * START on refusal.
+ *
+ * Each acknowledged write or notification carries 00 cmd sub index|LAST
+ * chunk. Index starts at zero and increments by one per fragment. Set bit 80
+ * hex only on the final fragment. A single fragment has marker 80. NACKs
+ * stay whole.
+ *
+ * Host to device: START, SUBMIT, HELLO and FINISH may split at any byte even
+ * if they fit in one write. Each chunk carries at most frag_max minus four
+ * bytes. Non-final chunks must be nonempty. LAST must bring the total to the
+ * exact body length and may be empty. Silently discard partial input after
+ * more than five seconds between writes. Exclude loop stalls longer than two
+ * seconds from this gap. A busy display rejects ordinary login on the first
+ * HELLO fragment, subject to rate limiting. Send no reply for an accepted
+ * non-final write.
+ *
+ * Device to host: fill each non-final chunk with exactly frag_max minus four
+ * bytes. The final chunk carries one to frag_max minus four bytes. Ignore
+ * notifications for unrelated commands. Allow five seconds per SEC_AUTH read
+ * and per subsequent claim fragment after the initial response. Keep the
+ * absolute claim deadline. Reject gaps, duplicates, interleaved messages of
+ * the same command and inconsistent lengths. Discard partial messages on
+ * error, disconnect or expiry. Only complete messages advance claim state or
+ * spend attempts. Freeze READY time at the first accepted fragment. No
+ * retransmission, long writes or deadline renewal.
+ *
+ * Below the selected limits refuse START with REFUSED 09 and SEC_AUTH with
+ * error 11 or close if no reply fits. A refusal says nothing about the key.
+ * Keep saved credentials, do not advance to another and reconnect before
+ * trying again. Fragmentation does not apply to sealed records or other
+ * commands.
  *
  * | 005A sub | Direction | Body at zero-based offsets | Bytes |
- * | 10 START | host | 0 H[12] fresh random, first four bytes are not all zero | 12 |
+ * | 10 START | host | 0 H[12] fresh random, first four bytes are not all zero, optional frag_max[1] | 12 or 13 |
  * | 90 READY | display | 0 UID[8], 8 fresh D[16], 24 R[4] LE ms, 28 B1[65] | 93 |
  * | 91 REFUSED | display | 0 reason, 1 wait[2] LE seconds | 3 |
  * | 11/12/13 SUBMIT | host | 0 Ai[65], 65 cAi[32] | 97 |
@@ -4727,7 +4764,7 @@
  * | 9F ERROR | display | 0 offending request sub (zero if absent), 1 terminal reason | 2 |
  *
  * Slash groups encode i = 1,2,3 respectively. Values avoid v1 kinds 01–07 and
- * 81–8C,8F. START selects the entire profile, H alone on wire. No Discover,
+ * 81–8C,8F. START selects the entire profile, H plus optional frag_max. No Discover,
  * Accepted, separate IDs, polling, Commit, Receipt, cancel frame, reserved
  * verification or asynchronous events. Reject unknown, inconsistent,
  * misdirected or uncorrelated replies. Host cancellation closes the link.
@@ -4882,7 +4919,7 @@
  * | 01 HELLO | 02, ceiling[1], Qc[64], Nc[16] | dflags[1], Qd[64], Nd[16] | 82/81 |
  * | 02 FINISH | tag_c[16] | tag_d[16], timeout[2] LE seconds | 16/18 |
  *
- * Send decimal 86 for ceiling. Validate 85–244 inclusive then discard. Fresh
+ * Use the HELLO ceiling rules above. Fresh
  * P-256 keys Q = BE32(x) || BE32(y) without 04, validated before ECDH, fresh
  * random nonces. INSTALL = dflags 10 only on the provisional HELLO response,
  * KEY_LEGACY clear there. Require INSTALL before sending installation FINISH
@@ -4901,11 +4938,11 @@
  * OD2/sid via Dk(PRK,label,Ta), session lifetime, counters, replay and sealed
  * transfers.
  *
- * Keep FF 56 sub err (absent sub zero). Use 01 malformed including split, bad
+ * Keep FF 56 sub err (absent sub zero). Use 01 malformed including bad split, bad
  * ceiling or version, 02 bad state, 03 rate limited, 06 unclaimed ordinary
  * login, 07 wrong proof, 08 expired pending, 09 bad point, 0A crypto, 0B
  * storage, 0C busy, 0E locked, 0F wrong transport. Use 11 unsupported
- * whole-value link if reply possible, else close. Malformed current input
+ * link if reply possible, else close. Malformed current input
  * retires affected pending state. No partial retention. Keep ordinary ten-event
  * rolling 60 s limiter including well-formed HELLOs even when busy and failed
  * proofs. Rate refusal precedes busy and does not count. Only the one
@@ -4989,7 +5026,8 @@
 #define OD_BLE_CLAIM_KIND_ERROR                   0x9Fu
 
 /* Body lengths exclude the four-byte header. */
-#define OD_BLE_CLAIM_START_LEN                    12u
+#define OD_BLE_CLAIM_START_LEN                    12u  /* H alone */
+#define OD_BLE_CLAIM_START_FRAG_LEN               13u  /* H and frag_max */
 #define OD_BLE_CLAIM_READY_LEN                    93u
 #define OD_BLE_CLAIM_REFUSED_LEN                  3u
 #define OD_BLE_CLAIM_SUBMIT_LEN                   97u

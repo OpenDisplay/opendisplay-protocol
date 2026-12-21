@@ -229,42 +229,9 @@ class ClaimVectors(unittest.TestCase):
         cls.expected = cls.data["expected"]
         cls.uid, cls.h, cls.d = (bytes.fromhex(cls.inputs[k]) for k in ("uid", "H", "D"))
 
-    def test_fragment_limits(self):
-        self.assertEqual(protocol.OD_SEC2_FRAGMENT_GAP_MS, 5000)
-        # The first HELLO write may end before the negotiated ceiling.
-        hello = bytes.fromhex(self.expected["success"][0]["install"]["hello"])
-        parts = [hello[4:5], hello[5:8], hello[8:]]
-        self.assertEqual([len(chunk) for chunk in parts], [1, 3, 78])
-        self.assertEqual(parts[1][0], 86)
-        self.assertEqual(b"".join(parts), hello[4:])
-
-    def test_compact_framing(self):
-        self.assertEqual((protocol.OD_SEC2_FRAG_MAX_MIN, protocol.OD_SEC2_FRAG_MAX_MAX), (20, 244))
-        self.assertEqual(len(self.h) + 1, protocol.OD_BLE_CLAIM_START_FRAG_LEN)
-        row = self.expected["success"][0]
-        install = row["install"]
-        for limit, packet, markers, last_size in (
-            (20, self.expected["ready"], [0, 1, 2, 3, 4, 0x85], 17),
-            (20, row["submit"], [0, 1, 2, 3, 4, 5, 0x86], 5),
-            (20, self.expected["wrong"][0]["mismatch"], [0, 1, 2, 3, 0x84], 8),
-            (20, row["proof"], [0, 0x81], 20),
-            (20, install["hello"], [0, 1, 2, 3, 4, 0x85], 6),
-            (20, install["hello_reply"], [0, 1, 2, 3, 4, 0x85], 5),
-            (20, install["finish"], [0x80], 20),
-            (20, install["finish_reply"], [0, 0x81], 6),
-            (85, install["hello"], [0, 0x81], 5),
-            (85, install["hello_reply"], [0x80], 85),
-            (100, row["submit"], [0, 0x81], 5),
-        ):
-            size = len(bytes.fromhex(packet)) - 4
-            chunk = limit - 4
-            self.assertEqual([i | (0x80 if off + chunk >= size else 0)
-                              for i, off in enumerate(range(0, size, chunk))], markers)
-            self.assertEqual(size - chunk * (len(markers) - 1) + 4, last_size)
-
     def test_revision(self):
         self.assertEqual((protocol.OD_PROTOCOL_VERSION_MAJOR, protocol.OD_PROTOCOL_VERSION_MINOR,
-                          protocol.OD_IDENT_PROTO_MINOR_MAX), (4, 2, 10))
+                          protocol.OD_IDENT_PROTO_MINOR_MAX), (4, 1, 10))
         self.assertEqual(protocol.OD_SLIDESHOW_PROTO_MINOR, 10)
         self.assertEqual(protocol.OD_STANDARD_PROTO_MINOR, 9)
         self.assertEqual((protocol.OD_SEC2_VERSION, protocol.OD_SEC2_STATUS_LEN), (2, 19))

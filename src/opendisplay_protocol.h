@@ -2689,11 +2689,12 @@
  *     one field of it:
  *       password        kept when ssid and encryption_type are those of the
  *                       stored network. For another network the empty password
- *                       counts: it belongs to an open network. A display
- *                       compares the first 31 bytes of ssid, because hosts
- *                       have cut a name of 32 bytes.
- *       eik and         one pair. Kept when both are empty.
- *       advertisement_key
+ *                       counts: it belongs to an open network. A name of 32
+ *                       bytes and the same name cut to 31 are one network,
+ *                       because hosts have cut it.
+ *       eik and advertisement_key
+ *                       one pair. Kept when both are empty. If one of them is
+ *                       set, both are replaced: an empty other one counts.
  *       net_a_adv_key   kept when empty.
  *     The enable flags of 0x2D do not matter: a tracker that is switched off
  *     keeps its keys. A kept secret is not a new one: it needs no claim.
@@ -2702,7 +2703,8 @@
  *     as 0 otherwise, and keys_set always.
  *
  *     DELETING. Leave the packet out, write another ssid or encryption_type
- *     with an empty password, clear the config, or unclaim the display.
+ *     with an empty password, clear the config, or unclaim the display. One
+ *     FindMy key alone cannot be deleted; its enable flag switches it off.
  *
  *     Below this level a display returns the secrets, an empty one in a write
  *     deletes the stored one, and it reads only 32 bytes of a password. A host

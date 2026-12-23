@@ -93,6 +93,9 @@ def _swift_type(const: Const, group: Group) -> Optional[str]:
     if const.kind == "ref":
         return None
     iv = int(const.value, 16) if const.value[:2].lower() == "0x" else int(const.value)
+    # Bytes of the CMD_BUZZER frame, listed next to its opcode.
+    if const.name in ("OD_BUZZER_APPEND", "OD_ERR_BUZZER_QUEUE_FULL"):
+        return "UInt8"
     if _is_opcode_group(group) or iv > 0xFFFF:
         return "UInt32" if iv > 0xFFFF else "UInt16"
     # LIST capabilities and INFO flags are UInt16 masks, including their low bits.

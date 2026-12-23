@@ -2698,7 +2698,8 @@
  *     The enable flags of 0x2D do not matter: a tracker that is switched off
  *     keeps its keys. A kept secret is not a new one: it needs no claim.
  *     password_ext counts only behind a full password, whose last byte is not
- *     0. A display stores it as 0 otherwise, and keys_set always.
+ *     0, and not when it starts with OD_WIFI_PASSWORD_SET. A display stores it
+ *     as 0 otherwise, and keys_set always.
  *
  *     DELETING. Leave the packet out, write another ssid or encryption_type
  *     with an empty password, clear the config, or unclaim the display.

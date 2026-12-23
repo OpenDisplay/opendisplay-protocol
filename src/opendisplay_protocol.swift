@@ -1040,8 +1040,8 @@ public let CMD_PARTIAL_WRITE_START: UInt16 = 0x0076
 /// @limits:   -
 /// @targets:  Firmware | NRF54      (NOT Silabs, NOT NRF52811)
 public let CMD_BUZZER: UInt16 = 0x0077
-public let OD_BUZZER_APPEND: UInt16 = 0x80  // bit 7 of buzzer_instance (@since 4.2)
-public let OD_ERR_BUZZER_QUEUE_FULL: UInt16 = 0x07  // scoped to 0x0077 (@since 4.2)
+public let OD_BUZZER_APPEND: UInt8 = 0x80  // bit 7 of buzzer_instance (@since 4.2)
+public let OD_ERR_BUZZER_QUEUE_FULL: UInt8 = 0x07  // scoped to 0x0077 (@since 4.2)
 
 /// @opcode: 0x0080   @name: CMD_PIPE_WRITE_START   @dir: host->device
 /// @request:  10-byte header (22 when partial):

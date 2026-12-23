@@ -231,7 +231,7 @@ class ClaimVectors(unittest.TestCase):
 
     def test_revision(self):
         self.assertEqual((protocol.OD_PROTOCOL_VERSION_MAJOR, protocol.OD_PROTOCOL_VERSION_MINOR,
-                          protocol.OD_IDENT_PROTO_MINOR_MAX), (4, 1, 10))
+                          protocol.OD_IDENT_PROTO_MINOR_MAX), (4, 2, 10))
         self.assertEqual(protocol.OD_SLIDESHOW_PROTO_MINOR, 10)
         self.assertEqual(protocol.OD_STANDARD_PROTO_MINOR, 9)
         self.assertEqual((protocol.OD_SEC2_VERSION, protocol.OD_SEC2_STATUS_LEN), (2, 19))

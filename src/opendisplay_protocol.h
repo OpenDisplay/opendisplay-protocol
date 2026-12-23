@@ -2681,8 +2681,8 @@
  *     the LAN. Its bytes read as 0. What is stored stays visible:
  *       0x26 password_ext[0] = OD_WIFI_PASSWORD_SET
  *       0x2D keys_set        = OD_FINDMY_KEY_* bits
- *     The config CRC matches the bytes as they are returned, except for those
- *     of a 0x27 key. A backup made from a CONFIG_READ holds no secrets.
+ *     The config CRC matches the bytes as they are returned. A backup made
+ *     from a CONFIG_READ holds no secrets.
  *
  *     WRITING. A secret that is not empty replaces the stored one. An empty
  *     one (all 0) keeps it, so a host can write back what it read, or change

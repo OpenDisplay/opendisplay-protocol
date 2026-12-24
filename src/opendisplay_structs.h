@@ -19,9 +19,9 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.21  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.22  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
- *   LAST CHANGED        2026-12-15
+ *   LAST CHANGED        2026-12-23
  *
  *   The two version schemes carried here are DISTINCT (see §6 Q2 of the plan):
  *     - OD_STRUCTS_VERSION_* : documents this spec file, like protocol.h's
@@ -66,7 +66,14 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.21)
+ *   Unreleased (since 2.22)
+ *
+ *   2.22 (2026-12-23)  -- long WiFi passwords, stored secrets shown
+ *     - MINOR: WifiConfig password_ext[29] replaces reserved[29] and
+ *       continues password. Up to 32 bytes stay where they were.
+ *     - MINOR: FindMyConfig keys_set, out of reserved0[]. It and
+ *       password_ext[0] show in a CONFIG_READ which secrets a display stores
+ *       (opendisplay_protocol.h SECTION 4j). No config format change.
  *
  *   2.21 (2026-12-15)  -- BLE claim
  *     - MINOR: add the BLE claim fragment header and payloads for
@@ -622,8 +629,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       21u
-#define OD_STRUCTS_VERSION_STR         "2.21"
+#define OD_STRUCTS_VERSION_MINOR       22u
+#define OD_STRUCTS_VERSION_STR         "2.22"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -1363,6 +1370,9 @@ enum WifiEncryptionType {
     OD_WIFI_ENC_WPA3 = 4  /**< @doc "WPA3" */
 };
 
+/* WifiConfig.password_ext[0] in a CONFIG_READ: a password is stored. @since 2.22 */
+#define OD_WIFI_PASSWORD_SET         1u
+
 /** @struct WifiConfig  @packet 0x26
  *  @doc "WiFi credentials plus optional upload server host/port. Singleton. 160
  *  bytes. This header is AHEAD of current firmware: server_host + server_port are
@@ -1372,11 +1382,11 @@ enum WifiEncryptionType {
  *  big-endian field in this otherwise little-endian struct." */
 struct WifiConfig {
     uint8_t  ssid[32];        /**< @doc "WiFi SSID, null-terminated and zero-padded to 32 bytes." */
-    uint8_t  password[32];    /**< @doc "WiFi password, null-terminated and zero-padded (empty for open networks)." */
+    uint8_t  password[32];    /**< @doc "WiFi password, zero-padded (empty for open networks). A longer one fills all 32 bytes and continues in password_ext. Never returned by a display that keeps its secrets (opendisplay_protocol.h SECTION 4j)." */
     uint8_t  encryption_type; /**< @enum WifiEncryptionType @doc "network security type." */
     uint8_t  server_host[64]; /**< @doc "upload server URL/hostname, null-terminated and zero-padded to 64 bytes; empty = none. Promoted out of reserved[]." @since 1.4 */
     uint16_t server_port;     /**< @endian be @doc "upload server TCP port, BIG-ENDIAN (the single BE field here). 0 = default/none. Promoted out of reserved[] at former indices 64-65." @since 1.4 */
-    uint8_t  reserved[29];    /**< @reserved @doc "future use; must be 0." */
+    uint8_t  password_ext[29]; /**< @doc "bytes 33-61 of the WiFi password, zero-padded; 0 for a password of up to 32 bytes. For a display of READ_IDENT level 11. In a CONFIG_READ the first byte is OD_WIFI_PASSWORD_SET when a password is stored." @since 2.22 */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct WifiConfig) == 160, "WifiConfig wire size");
 
@@ -1605,6 +1615,11 @@ enum FindMyCurve {
 #define OD_FINDMY_FLAG_FMDN_ENABLE   (1u << 0) /* @doc "enable network G (FMDN) advertising." */
 #define OD_FINDMY_FLAG_NET_A_ENABLE  (1u << 1) /* @doc "enable network A (legacy offline-finding) advertising." */
 
+/* FindMyConfig.keys_set @bits FindMyKeysSet (bits 3-7 reserved): the keys a display stores. @since 2.22 */
+#define OD_FINDMY_KEY_EIK            (1u << 0) /* @doc "eik is stored." */
+#define OD_FINDMY_KEY_NET_A          (1u << 1) /* @doc "net_a_adv_key is stored." */
+#define OD_FINDMY_KEY_ADVERTISEMENT  (1u << 2) /* @doc "advertisement_key is stored." */
+
 /** @struct FindMyConfig  @packet 0x2D  @since 1.5
  *  @doc "Proximity-network provisioning blob. Singleton. 128 bytes. For network G use
  *  fmdn_curve=secp160r1 with advertisement_key=generate_eid(eik,0) (static beacon_counter=0).
@@ -1619,7 +1634,8 @@ struct FindMyConfig {
     uint8_t flags;                   /**< @bits FindMyFlags @doc "enable flags; bits 2-7 reserved." */
     uint8_t fmdn_k;                  /**< @doc "FMDN rotation-period exponent K (typically 10)." */
     uint8_t fmdn_curve;              /**< @enum FindMyCurve @doc "FMDN EID curve selector." */
-    uint8_t reserved0[5];            /**< @reserved @doc "must be 0; pads the control header to 8 bytes." */
+    uint8_t keys_set;                /**< @bits FindMyKeysSet @doc "in a CONFIG_READ the keys the display stores and does not return (opendisplay_protocol.h SECTION 4j); write 0 or what was read." @since 2.22 */
+    uint8_t reserved0[4];            /**< @reserved @doc "must be 0; pads the control header to 8 bytes." */
     uint8_t eik[32];                 /**< @doc "Network G ephemeral identity key (32 bytes)." */
     uint8_t net_a_adv_key[28];       /**< @doc "Network A 28-byte advertisement public key X (not the private key)." */
     uint32_t time_base_unix;         /**< @endian le @unit s @doc "Unix epoch for SECP256R1 rotation; unused for static SECP160 (write 0)." */

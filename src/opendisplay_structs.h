@@ -922,7 +922,7 @@ enum CapacityEstimator {
 /* PowerOption.sleep_flags @bits SleepFlags (bits 2-7 reserved).
  * Firmware ships bit0; config.yaml still lists it reserved_0 (yaml is behind). */
 #define OD_SLEEP_FLAG_BUTTON_WAKE_DISABLE   (1u << 0) /* @doc "opt out of button wake from timer deep sleep (buttons sharing wake-hostile pads)" */
-#define OD_SLEEP_FLAG_ADV_WAKE_INFO         (1u << 1) /* @doc "publish MsdWakeInfo (4 bytes) in MsdAdvertisement.dynamic at PowerOption.wake_info_byte_index" @since 2.22 */
+#define OD_SLEEP_FLAG_ADV_WAKE_INFO         (1u << 1) /* @doc "publish MsdWakeInfo (4 bytes) in MsdAdvertisement.dynamic at PowerOption.wake_info_byte_index" @since 2.24 */
 
 /* PowerOption.battery_sense_flags @bits BatterySenseFlags (bits 1-7 reserved).
  * Firmware ships bit0; config.yaml still lists it reserved_0 (yaml is behind). */
@@ -953,7 +953,7 @@ struct PowerOption {
     uint8_t  charger_flags;            /**< @bits ChargerFlags @doc "charger polarity flags (bitfield)." */
     uint16_t min_wake_time_seconds;    /**< @endian le @unit s @doc "min awake window after first boot / button wake; 0 = default 120 s." */
     uint8_t  screen_timeout_seconds;   /**< @unit s @min 0 @max 30 @doc "EPD keep-alive: seconds the panel stays powered after a refresh before shutdown (values >30 clamped; 0 = power off immediately; forced 0 when an AXP2101 PMIC is present)." */
-    uint8_t  wake_info_byte_index;     /**< @min 0 @max 7 @doc "first MsdAdvertisement.dynamic index of the 4-byte MsdWakeInfo block. Read only when sleep_flags has OD_SLEEP_FLAG_ADV_WAKE_INFO; a value above 7 publishes nothing. Keep it clear of the button, touch and sensor slots." @since 2.22 */
+    uint8_t  wake_info_byte_index;     /**< @min 0 @max 7 @doc "first MsdAdvertisement.dynamic index of the 4-byte MsdWakeInfo block. Read only when sleep_flags has OD_SLEEP_FLAG_ADV_WAKE_INFO; a value above 7 publishes nothing. Keep it clear of the button, touch and sensor slots." @since 2.24 */
     uint8_t  reserved[3];              /**< @reserved @doc "future use; must be 0." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct PowerOption) == 30, "PowerOption wire size");
@@ -2559,7 +2559,7 @@ struct MsdAdvertisement {
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct MsdAdvertisement) == 16, "MsdAdvertisement wire size");
 
-/** @enum MsdWakeCause  @width 1  @since 2.22
+/** @enum MsdWakeCause  @width 1  @since 2.24
  *  @doc "Why the device is awake (MsdWakeInfo.cause_flags bits 0-3). Fixed at
  *  boot for the whole wake window. It describes the boot that is running: a
  *  power-on that browns out while it starts up reports BROWNOUT, because the
@@ -2596,7 +2596,7 @@ enum MsdWakeCause {
 #define OD_SLEEP_SPAN_UNKNOWN            0xFFFFu  /* @doc "not going to sleep, or the length is not known" */
 #define OD_WAKE_INFO_SLEEP_IN_NONE       0xFFu    /* @doc "MsdWakeInfo.sleep_in_s: no sleep scheduled (external power, a host connected, deep sleep off, unknown)" */
 
-/** @struct MsdWakeInfo  @since 2.22
+/** @struct MsdWakeInfo  @since 2.24
  *  @doc "4-byte block a device publishes in MsdAdvertisement.dynamic when
  *  PowerOption.sleep_flags has OD_SLEEP_FLAG_ADV_WAKE_INFO, at
  *  PowerOption.wake_info_byte_index. It is in every advertisement of the wake

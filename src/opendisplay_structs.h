@@ -1375,7 +1375,7 @@ enum WifiEncryptionType {
     OD_WIFI_ENC_WPA3 = 4  /**< @doc "WPA3" */
 };
 
-/* WifiConfig.password_ext[0] in a CONFIG_READ: a password is stored. @since 2.22 */
+/* WifiConfig.password_ext[0] in a CONFIG_READ: a password is stored. @since 2.23 */
 #define OD_WIFI_PASSWORD_SET         1u
 
 /** @struct WifiConfig  @packet 0x26
@@ -1391,7 +1391,7 @@ struct WifiConfig {
     uint8_t  encryption_type; /**< @enum WifiEncryptionType @doc "network security type." */
     uint8_t  server_host[64]; /**< @doc "upload server URL/hostname, null-terminated and zero-padded to 64 bytes; empty = none. Promoted out of reserved[]." @since 1.4 */
     uint16_t server_port;     /**< @endian be @doc "upload server TCP port, BIG-ENDIAN (the single BE field here). 0 = default/none. Promoted out of reserved[] at former indices 64-65." @since 1.4 */
-    uint8_t  password_ext[29]; /**< @doc "bytes 33-61 of the WiFi password, zero-padded; 0 for a password of up to 32 bytes. For a display of READ_IDENT level 11. In a CONFIG_READ the first byte is OD_WIFI_PASSWORD_SET when a password is stored." @since 2.22 */
+    uint8_t  password_ext[29]; /**< @doc "bytes 33-61 of the WiFi password, zero-padded; 0 for a password of up to 32 bytes. For a display of READ_IDENT level 11. In a CONFIG_READ the first byte is OD_WIFI_PASSWORD_SET when a password is stored." @since 2.23 */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct WifiConfig) == 160, "WifiConfig wire size");
 
@@ -1620,7 +1620,7 @@ enum FindMyCurve {
 #define OD_FINDMY_FLAG_FMDN_ENABLE   (1u << 0) /* @doc "enable network G (FMDN) advertising." */
 #define OD_FINDMY_FLAG_NET_A_ENABLE  (1u << 1) /* @doc "enable network A (legacy offline-finding) advertising." */
 
-/* FindMyConfig.keys_set @bits FindMyKeysSet (bits 3-7 reserved): the keys a display stores. @since 2.22 */
+/* FindMyConfig.keys_set @bits FindMyKeysSet (bits 3-7 reserved): the keys a display stores. @since 2.23 */
 #define OD_FINDMY_KEY_EIK            (1u << 0) /* @doc "eik is stored." */
 #define OD_FINDMY_KEY_NET_A          (1u << 1) /* @doc "net_a_adv_key is stored." */
 #define OD_FINDMY_KEY_ADVERTISEMENT  (1u << 2) /* @doc "advertisement_key is stored." */
@@ -1639,7 +1639,7 @@ struct FindMyConfig {
     uint8_t flags;                   /**< @bits FindMyFlags @doc "enable flags; bits 2-7 reserved." */
     uint8_t fmdn_k;                  /**< @doc "FMDN rotation-period exponent K (typically 10)." */
     uint8_t fmdn_curve;              /**< @enum FindMyCurve @doc "FMDN EID curve selector." */
-    uint8_t keys_set;                /**< @bits FindMyKeysSet @doc "in a CONFIG_READ the keys the display stores and does not return (opendisplay_protocol.h SECTION 4j); write 0 or what was read." @since 2.22 */
+    uint8_t keys_set;                /**< @bits FindMyKeysSet @doc "in a CONFIG_READ the keys the display stores and does not return (opendisplay_protocol.h SECTION 4j); write 0 or what was read." @since 2.23 */
     uint8_t reserved0[4];            /**< @reserved @doc "must be 0; pads the control header to 8 bytes." */
     uint8_t eik[32];                 /**< @doc "Network G ephemeral identity key (32 bytes)." */
     uint8_t net_a_adv_key[28];       /**< @doc "Network A 28-byte advertisement public key X (not the private key)." */

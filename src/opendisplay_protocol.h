@@ -63,12 +63,17 @@
  *       on battery from firmware 3.6 on, and NOT_BATTERY then means neither
  *       of the two. No wire change.
  *
- *   4.2 (2026-12-23)  -- Melodies that follow each other
+ *   4.2 (2026-12-23)  -- Joined melodies, long WiFi passwords, kept secrets
+ *     - ADDITIVE: READ_IDENT level 11 covers the additions of 4.2.
  *     - ADDITIVE: OD_BUZZER_APPEND in the buzzer_instance byte of
  *       CMD_BUZZER (0x0077) starts a melody when the one that plays ends.
  *       A display without it refuses the frame with 0x02 and plays on.
- *       New error 0x07 OD_ERR_BUZZER_QUEUE_FULL. No READ_IDENT level
- *       changes.
+ *       New error 0x07 OD_ERR_BUZZER_QUEUE_FULL.
+ *     - ADDITIVE: WiFi passwords of up to 61 bytes. WifiConfig password_ext
+ *       (opendisplay_structs.h 2.23) continues password.
+ *     - BEHAVIOUR: a display of level 11 never returns a WiFi password or a
+ *       FindMy key. CONFIG_READ shows which are stored, and a CONFIG_WRITE
+ *       that carries an empty one keeps the stored one (SECTION 4j).
  *     - Document the 0x0077 error bytes that displays already send.
  *     - Clarify SECTION 15: the display enforces the claim and SEC_AUTH link
  *       minimums. A host that cannot read its limits sends the request and
@@ -760,6 +765,7 @@
  *            2.x firmware answered an empty config with
  *            [0x00][0x40][0x00 0x00][0x00 0x00]; readers treat that, and any
  *            total_len 0, as "no config" too.
+ *            WiFi passwords and FindMy keys read as 0 (SECTION 4j).
  * @errors:   [0xFF][0x40][0x00][0x00]: no stored config, or storage-init
  *            failure. Either way the host cannot upload.
  * @state:    session required when security enabled.
@@ -792,6 +798,8 @@
  * @state:    session required when security enabled. Device computes
  *            expectedChunks = ceil(total / 200).
  *            See SECTION 4g for commit and PRELOAD arm rules.
+ *            See SECTION 4j for a config with an empty WiFi password or FindMy
+ *            key.
  * @limits:   CONFIG_CHUNK_SIZE 200; first chunk payload 202
  *            (CONFIG_CHUNK_SIZE_WITH_PREFIX).
  * @targets:  Firmware | NRF54 | Silabs | NRF52811
@@ -879,6 +887,9 @@
  *            action and slideshow behavior, live drive error 0x0C, multi-pass
  *            storage, STORE, ordered sources, bindings and action effect 8.
  *            Level 10 alone grants no optional capability (SECTION 11.8).
+ *            Level 11 requires the additions of 4.2 that apply to the display:
+ *            OD_BUZZER_APPEND, WiFi passwords of up to 61 bytes and the rules
+ *            for config secrets (SECTION 4j).
  *            fw_target   = OD_IDENT_TARGET_* (which firmware family answers);
  *                          0x80 THIRD_PARTY = not OpenDisplay firmware, which
  *                          sends board_len 0 (SECTION 11.7);
@@ -2664,6 +2675,49 @@
                                                 * device key (@since 2.8) */
 
 /* --------------------------------------------------------------------------
+ * 4j. CONFIG SECRETS -- scope: CMD_CONFIG_READ (0x0040), CMD_CONFIG_WRITE
+ *     (0x0041) and CMD_CONFIG_CHUNK (0x0042) of a display whose READ_IDENT
+ *     proto_minor is at least OD_CONFIG_SECRETS_PROTO_MINOR. @since 4.2
+ *     The secrets are password with password_ext (0x26), and eik,
+ *     net_a_adv_key and advertisement_key (0x2D), in every instance. The key
+ *     in 0x27 has rules of its own.
+ *
+ *     READING. The display never returns a secret: not to an owner, not on
+ *     the LAN. Its bytes read as 0. What is stored stays visible:
+ *       0x26 password_ext[0] = OD_WIFI_PASSWORD_SET
+ *       0x2D keys_set        = OD_FINDMY_KEY_* bits
+ *     The config CRC matches the bytes as they are returned. A backup made
+ *     from a CONFIG_READ holds no secrets.
+ *
+ *     WRITING. A secret that is not empty replaces the stored one. An empty
+ *     one (all 0) keeps it, so a host can write back what it read, or change
+ *     one field of it:
+ *       password        kept when ssid and encryption_type are those of the
+ *                       stored network. For another network the empty password
+ *                       counts: it belongs to an open network. A name of 32
+ *                       bytes and the same name cut to 31 are one network,
+ *                       because hosts have cut it.
+ *       eik and advertisement_key
+ *                       one pair. Kept when both are empty. If one of them is
+ *                       set, both are replaced: an empty other one counts.
+ *       net_a_adv_key   kept when empty.
+ *     The enable flags of 0x2D do not matter: a tracker that is switched off
+ *     keeps its keys. A kept secret is not a new one: it needs no claim.
+ *     password_ext counts only behind a full password, whose last byte is not
+ *     0, and not when it starts with OD_WIFI_PASSWORD_SET. A display stores it
+ *     as 0 otherwise, and keys_set always.
+ *
+ *     DELETING. Leave the packet out, write another ssid or encryption_type
+ *     with an empty password, clear the config, or unclaim the display. One
+ *     FindMy key alone cannot be deleted; its enable flag switches it off.
+ *
+ *     Below this level a display returns the secrets, an empty one in a write
+ *     deletes the stored one, and it reads only 32 bytes of a password. A host
+ *     MUST NOT write a longer password there.
+ * -------------------------------------------------------------------------- */
+#define OD_CONFIG_SECRETS_PROTO_MINOR  11u
+
+/* --------------------------------------------------------------------------
  * 4h. SEC2 errors -- scope: CMD_SEC_STATUS..CMD_SEC_KEY (0x0054-0x0057), one
  *     namespace for all four.  NACK frame: [0xFF][cmd_lo][sub][err], always
  *     plaintext for 0x0054-0x0056, sealed for 0x0057.  sub = the request's
@@ -3254,7 +3308,11 @@
  *   Firmware update      0x0051 ENTER_DFU, SMP, AppLoader      IDENT fw_target 0x01-0x06
  *   More colour schemes  SEVEN_COLOR (7), RGB (100-102)        color_scheme itself
  *   Joined melodies      0x0077 OD_BUZZER_APPEND               0x29 packet; error 0x02 to an
- *                                                              append for a configured buzzer = absent
+ *                                                              append for a configured buzzer = absent.
+ *                                                              IDENT >= 11 states it before a frame
+ *   Long WiFi passwords  0x26 password_ext, 33-61 bytes        IDENT >= 11
+ *   Config secrets       never returned, an empty one keeps    IDENT >= 11
+ *                        the stored one (4j)
  *   Device extras        buttons, sensors, LEDs, buzzer, deep  their config packets /
  *                        sleep, image store, NFC               opcodes
  *   There is no common capability field: each extension is detected from its
@@ -3276,7 +3334,7 @@
  *   button and ESP32 WAKE support and monitoring limits still apply in
  *   addition to per-image checks.
  * ========================================================================== */
-#define OD_IDENT_PROTO_MINOR_MAX       10u     /* READ_IDENT feature levels are independent of the spec major */
+#define OD_IDENT_PROTO_MINOR_MAX       11u     /* READ_IDENT feature levels are independent of the spec major */
 #define OD_STANDARD_PROTO_MINOR        9u      /* READ_IDENT proto_minor >= this: the display
                                                 * conforms to SECTION 11 (@since 2.9) */
 

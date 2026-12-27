@@ -19,9 +19,9 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.22  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.23  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
- *   LAST CHANGED        2026-12-23
+ *   LAST CHANGED        2026-12-27
  *
  *   The two version schemes carried here are DISTINCT (see §6 Q2 of the plan):
  *     - OD_STRUCTS_VERSION_* : documents this spec file, like protocol.h's
@@ -66,14 +66,20 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.22)
+ *   Unreleased (since 2.23)
+ *     - Add each payload-layout change here as it lands. On the next
+ *       version bump, move these under "MAJOR.MINOR (YYYY-MM-DD)".
  *
- *   2.22 (2026-12-23)  -- long WiFi passwords, stored secrets shown
+ *   2.23 (2026-12-27)  -- long WiFi passwords, stored secrets shown
  *     - MINOR: WifiConfig password_ext[29] replaces reserved[29] and
  *       continues password. Up to 32 bytes stay where they were.
  *     - MINOR: FindMyConfig keys_set, out of reserved0[]. It and
  *       password_ext[0] show in a CONFIG_READ which secrets a display stores
  *       (opendisplay_protocol.h SECTION 4j). No config format change.
+ *
+ *   2.22 (2026-12-26)  -- PanelIC 80
+ *     - MINOR, additive: PanelIC 80 EP29YR_168X384_SOLUM, the SOLUM
+ *       EL029F5C4C 2.9" 168x384 BWRY glass. No config format change.
  *
  *   2.21 (2026-12-15)  -- BLE claim
  *     - MINOR: add the BLE claim fragment header and payloads for
@@ -83,8 +89,6 @@
  *     - Doc: use stored multi-pass playback and multi-pass image storage
  *       in controller and slot descriptions. Named PRELOAD refers to the
  *       command form that carries an explicit mode.
- *     - Add each payload-layout change here as it lands. On the next
- *       version bump, move these under "MAJOR.MINOR (YYYY-MM-DD)".
  *
  *   2.20 (2026-12-13)  -- qualified slideshow configuration
  *     - MINOR, additive: config 1.8 adds 0xB6 board storage bindings and
@@ -629,8 +633,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       22u
-#define OD_STRUCTS_VERSION_STR         "2.22"
+#define OD_STRUCTS_VERSION_MINOR       23u
+#define OD_STRUCTS_VERSION_STR         "2.23"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -1073,6 +1077,7 @@ enum PanelIC {
     OD_PANEL_IC_EP27_176X264             = 75  , /**< @doc "Badger2350 B/W 2.7\"" */
     OD_PANEL_IC_EP27_176X264_4GRAY       = 76  , /**< @doc "Badger2350 4-gray 2.7\"" */
     OD_PANEL_IC_EP579YR_792X272          = 78  , /**< @doc "GDEY0579F52 5.79\" BWRY (two IST7158; frame_split HALVES, row_order FOLD). 77 is taken by ep42r3_400x300 in the toolbox config.yaml." @since 2.6 */
+    OD_PANEL_IC_EP29YR_168X384_SOLUM     = 80  , /**< @doc "SOLUM EL029F5C4C 2.9\" BWRY (JD79661; 30's drive with the stock booster soft start)" @since 2.22 */
     OD_PANEL_IC_UC8176_420_BW            = 1000, /**< @doc "UC8176 4.2\" B/W (M3 / EPD-nRF5 driver line, values 1000-1030)" */
     OD_PANEL_IC_SSD1619_420_BWR          = 1001, /**< @doc "SSD1619 4.2\" B/W/R" */
     OD_PANEL_IC_UC8176_420_BWR           = 1002, /**< @doc "UC8176 4.2\" B/W/R" */

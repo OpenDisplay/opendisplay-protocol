@@ -10,7 +10,7 @@
  *   fully-correct client from THIS FILE ALONE, without reading firmware.
  *
  *   OD_PROTOCOL_VERSION 4.2  (MAJOR.MINOR; see VERSIONING POLICY below)
- *   LAST CHANGED        2026-12-23
+ *   LAST CHANGED        2026-12-27
  *
  *   SECTION 11 defines OPENDISPLAY, the standard: the smallest feature set
  *   every display and every client supports. SECTION 12 defines multi-pass
@@ -59,6 +59,9 @@
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
  *   Unreleased (since 4.2)
+ *     - Clarify DEEP_SLEEP 0x0053: a display on solar power sleeps like one
+ *       on battery from firmware 3.6 on, and NOT_BATTERY then means neither
+ *       of the two. No wire change.
  *
  *   4.2 (2026-12-23)  -- Joined melodies, long WiFi passwords, kept secrets
  *     - ADDITIVE: READ_IDENT level 11 covers the additions of 4.2.
@@ -67,7 +70,7 @@
  *       A display without it refuses the frame with 0x02 and plays on.
  *       New error 0x07 OD_ERR_BUZZER_QUEUE_FULL.
  *     - ADDITIVE: WiFi passwords of up to 61 bytes. WifiConfig password_ext
- *       (opendisplay_structs.h 2.22) continues password.
+ *       (opendisplay_structs.h 2.23) continues password.
  *     - BEHAVIOUR: a display of level 11 never returns a WiFi password or a
  *       FindMy key. CONFIG_READ shows which are stored, and a CONFIG_WRITE
  *       that carries an empty one keeps the stored one (SECTION 4j).
@@ -1575,7 +1578,8 @@
  *            silence, means the target did not understand the tail (Silabs;
  *            firmware before 2.7) and treated the request as a short form.
  *              [0xFF][0x53][0x01][0x00]  deep sleep disabled in config.
- *              [0xFF][0x53][0x02][0x00]  mains-powered; refuses to sleep.
+ *              [0xFF][0x53][0x02][0x00]  neither battery nor solar; refuses
+ *                                        to sleep.
  *              [0xFF][0x53][0x03][0x00]  extended form: bad arguments.
  *              [0xFF][0x53][0x04][0x00]  extended form: PERSIST write failed.
  *              [0xFF][0x53][0x00][0x00]  unsupported target (nRF; may instead
@@ -1584,7 +1588,8 @@
  * @errors:   NACK data[0] scoped to opcode 0x53 (OD_ERR_DEEP_SLEEP_*, see
  *            SECTION 4c): 0x00 UNSUPPORTED, 0x01 DISABLED
  *            (deep_sleep_time_seconds == 0), 0x02 NOT_BATTERY (power_mode
- *            != 1), 0x03 BAD_ARGS, 0x04 PERSIST_FAILED. CRITICAL client rule:
+ *            is neither battery nor solar; firmware before 3.6 also refuses
+ *            solar), 0x03 BAD_ARGS, 0x04 PERSIST_FAILED. CRITICAL client rule:
  *            0x01-0x04 mean "rejected -- device still AWAKE and reachable,
  *            nothing changed"; ONLY 0x00 means the target lacks deep sleep.
  *            Never conflate them. The extended form cannot turn deep sleep on
@@ -2529,7 +2534,7 @@
  * -------------------------------------------------------------------------- */
 #define OD_ERR_DEEP_SLEEP_UNSUPPORTED  0x00u   /* target has no deep sleep (nRF) */
 #define OD_ERR_DEEP_SLEEP_DISABLED     0x01u   /* deep_sleep_time_seconds == 0 in config */
-#define OD_ERR_DEEP_SLEEP_NOT_BATTERY  0x02u   /* power_mode != 1 (mains-powered) */
+#define OD_ERR_DEEP_SLEEP_NOT_BATTERY  0x02u   /* power_mode is neither battery nor solar (before 3.6: not battery) */
 #define OD_ERR_DEEP_SLEEP_BAD_ARGS     0x03u   /* extended form: range, reserved flag, PERSIST > 65535 */
 #define OD_ERR_DEEP_SLEEP_PERSIST_FAILED 0x04u /* extended form: stored-config write failed */
 

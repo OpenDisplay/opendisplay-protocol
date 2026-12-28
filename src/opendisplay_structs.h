@@ -19,7 +19,7 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.24  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.25  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
  *   LAST CHANGED        2026-12-27
  *
@@ -66,9 +66,17 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.24)
+ *   Unreleased (since 2.25)
  *     - Add each payload-layout change here as it lands. On the next
  *       version bump, move these under "MAJOR.MINOR (YYYY-MM-DD)".
+ *
+ *   2.25 (2026-12-27)  -- where a board shows that it has USB power
+ *     - MINOR, additive: PowerOption.reserved[0] becomes usb_power_pin
+ *       (reserved shrinks to 2, the struct stays 30), with its polarity in
+ *       ChargerFlags bit 2 OD_CHARGER_FLAG_USB_POWER_ACTIVE_LOW. A config
+ *       that zeroed the reserved bytes names no pin.
+ *     - MINOR, additive: SensorType 9 SY6974B, a battery charger that tells
+ *       the same over I2C.
  *
  *   2.24 (2026-12-27)  -- wake cause and sleep timing in the MSD (issue #15)
  *     - MINOR, additive: SleepFlags bit 1 OD_SLEEP_FLAG_ADV_WAKE_INFO (carved
@@ -647,8 +655,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       24u
-#define OD_STRUCTS_VERSION_STR         "2.24"
+#define OD_STRUCTS_VERSION_MINOR       25u
+#define OD_STRUCTS_VERSION_STR         "2.25"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -928,9 +936,10 @@ enum CapacityEstimator {
  * Firmware ships bit0; config.yaml still lists it reserved_0 (yaml is behind). */
 #define OD_BATTERY_SENSE_FLAG_ENABLE_INVERTED (1u << 0) /* @doc "battery-sense enable is active-low (e.g. XIAO ~READ_BAT on P0.14)" */
 
-/* PowerOption.charger_flags @bits ChargerFlags (bits 2-7 reserved). */
+/* PowerOption.charger_flags @bits ChargerFlags (bits 3-7 reserved). */
 #define OD_CHARGER_FLAG_ENABLE_ACTIVE_LOW   (1u << 0) /* @doc "charge-enable (/CE) is active-low" */
 #define OD_CHARGER_FLAG_STATE_ACTIVE_LOW    (1u << 1) /* @doc "charge-state (BQ25616 STAT) is active-low: charging when LOW" */
+#define OD_CHARGER_FLAG_USB_POWER_ACTIVE_LOW (1u << 2) /* @doc "usb_power_pin is active-low: USB power when LOW" @since 2.25 */
 
 /** @struct PowerOption  @packet 0x04  @required
  *  @doc "Power source, battery model, sleep/advertising timing, battery-sense and
@@ -954,7 +963,8 @@ struct PowerOption {
     uint16_t min_wake_time_seconds;    /**< @endian le @unit s @doc "min awake window after first boot / button wake; 0 = default 120 s." */
     uint8_t  screen_timeout_seconds;   /**< @unit s @min 0 @max 30 @doc "EPD keep-alive: seconds the panel stays powered after a refresh before shutdown (values >30 clamped; 0 = power off immediately; forced 0 when an AXP2101 PMIC is present)." */
     uint8_t  wake_info_byte_index;     /**< @min 0 @max 7 @doc "first MsdAdvertisement.dynamic index of the 4-byte MsdWakeInfo block. Read only when sleep_flags has OD_SLEEP_FLAG_ADV_WAKE_INFO; a value above 7 publishes nothing. Keep it clear of the button, touch and sensor slots." @since 2.24 */
-    uint8_t  reserved[3];              /**< @reserved @doc "future use; must be 0." */
+    uint8_t  usb_power_pin;            /**< @doc "input that tells whether there is USB power, e.g. the USB voltage through a divider; high = power, see ChargerFlags; 0 or 0xFF = none." @since 2.25 */
+    uint8_t  reserved[2];              /**< @reserved @doc "future use; must be 0." */
 } __attribute__((packed));
 OD_STATIC_ASSERT(sizeof(struct PowerOption) == 30, "PowerOption wire size");
 
@@ -1277,7 +1287,8 @@ enum SensorType {
     OD_SENSOR_TYPE_BQ27220     = 5, /**< @doc "TI BQ27220 fuel gauge (I2C 0x55); voltage in MSD bytes 14-15, one packed dynamic byte (bits 0-6 SOC%, bit7 charging)" */
     /* 6 is taken by the nRF firmware's nPM1300 PMIC (targets/nordic-zephyr protocol_pending.h). */
     OD_SENSOR_TYPE_AHT20       = 7, /**< @doc "AHT20 (I2C 0x38); wake-time sample in SHT40-compatible 3-byte MSD format" @since 2.6 */
-    OD_SENSOR_TYPE_PCF8563     = 8  /**< @doc "PCF8563 / BM8563 RTC (I2C 0x51) as the power-off wake source; publishes no MSD data" @since 2.6 */
+    OD_SENSOR_TYPE_PCF8563     = 8, /**< @doc "PCF8563 / BM8563 RTC (I2C 0x51) as the power-off wake source; publishes no MSD data" @since 2.6 */
+    OD_SENSOR_TYPE_SY6974B     = 9  /**< @doc "Silergy SY6974B battery charger (I2C 0x6B), read for whether there is USB power; publishes no MSD data" @since 2.25 */
 };
 
 /** @struct SensorData  @packet 0x23  @repeatable max=4

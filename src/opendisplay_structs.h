@@ -19,7 +19,7 @@
  *   type mirrors (see docs/shared-types-plan.md); codegen must carry the prose
  *   through as idiomatic doc comments in each target language.
  *
- *   OD_STRUCTS_VERSION  2.25  (MAJOR.MINOR spec marker for THIS file; see
+ *   OD_STRUCTS_VERSION  2.26  (MAJOR.MINOR spec marker for THIS file; see
  *                              VERSIONING POLICY below -- NOT sent on the wire)
  *   LAST CHANGED        2026-12-29
  *
@@ -66,9 +66,15 @@
  * CHANGELOG  (newest first; entries accrue under "Unreleased" and roll into a
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
- *   Unreleased (since 2.25)
+ *   Unreleased (since 2.26)
  *     - Add each payload-layout change here as it lands. On the next
  *       version bump, move these under "MAJOR.MINOR (YYYY-MM-DD)".
+ *
+ *   2.26 (2026-12-29)  -- panel power settle time
+ *     - MINOR, additive: SystemConfig.reserved[0] becomes pwr_settle_10ms
+ *       (reserved shrinks to 5, the struct stays 22), the wait after pwr_pin
+ *       switches the panel rail on. A config that zeroed the reserved bytes
+ *       keeps the 800 ms default. No config format change.
  *     - Withdraw the signs of 2.23 for stored secrets, which no released
  *       firmware had: FindMyConfig keys_set is reserved again, and
  *       OD_WIFI_PASSWORD_SET and OD_FINDMY_KEY_* are gone. password_ext
@@ -659,8 +665,8 @@
 /* Payload-spec revision, MAJOR.MINOR. Documents THIS file; NOT sent on the wire.
  * Distinct from the on-wire OD_CONFIG_VERSION pair defined in SECTION 1. */
 #define OD_STRUCTS_VERSION_MAJOR       2u
-#define OD_STRUCTS_VERSION_MINOR       25u
-#define OD_STRUCTS_VERSION_STR         "2.25"
+#define OD_STRUCTS_VERSION_MINOR       26u
+#define OD_STRUCTS_VERSION_STR         "2.26"
 
 /* --------------------------------------------------------------------------
  * Portable compile-time size check. Defined once here; every packed struct is
@@ -880,7 +886,8 @@ struct SystemConfig {
     uint8_t  pwr_pin;             /**< @doc "primary power-management pin; 0xFF = not present." @default 0xFF */
     uint8_t  sleep_hold_pins[8];  /**< @doc "GPIOs driven and held at a fixed level through deep sleep and released at boot (enable lines of unused or switched-off parts); 0 or 0xFF = unused entry." @since 2.11 */
     uint8_t  sleep_hold_high;     /**< @doc "bit i set: sleep_hold_pins[i] is held HIGH; clear: held LOW." @since 2.11 */
-    uint8_t  reserved[6];         /**< @reserved @doc "future use; must be 0." */
+    uint8_t  pwr_settle_10ms;     /**< @unit 10ms @doc "wait after pwr_pin switches the panel rail on, in steps of 10 ms: 0 = default (800 ms), 1-200 = 10-2000 ms, above 200 = 2000 ms. Ignored without a pwr_pin." @default 0 @since 2.26 */
+    uint8_t  reserved[5];         /**< @reserved @doc "future use; must be 0." */
     uint8_t  pwr_pin_2;           /**< @doc "aux enable / battery-latch hold / pwr_latch_dff D input; 0 or 0xFF = firmware default." */
     uint8_t  pwr_pin_3;           /**< @doc "aux enable / battery-latch shutdown button / pwr_latch_dff CP clock; 0 or 0xFF = none/default." */
 } __attribute__((packed));

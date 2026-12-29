@@ -10,7 +10,7 @@
  *   fully-correct client from THIS FILE ALONE, without reading firmware.
  *
  *   OD_PROTOCOL_VERSION 4.2  (MAJOR.MINOR; see VERSIONING POLICY below)
- *   LAST CHANGED        2026-12-27
+ *   LAST CHANGED        2026-12-29
  *
  *   SECTION 11 defines OPENDISPLAY, the standard: the smallest feature set
  *   every display and every client supports. SECTION 12 defines multi-pass
@@ -59,6 +59,10 @@
  *            new version heading on each bump -- see AGENT INSTRUCTIONS below)
  * --------------------------------------------------------------------------
  *   Unreleased (since 4.2)
+ *     - BEHAVIOUR: withdraw the rules of 4.2 for config secrets, which no
+ *       released firmware had. A display returns its WiFi password and its
+ *       FindMy keys, and an empty one in a CONFIG_WRITE deletes the stored
+ *       one. READ_IDENT level 11 covers the other additions of 4.2.
  *     - Clarify DEEP_SLEEP 0x0053: a display on solar power sleeps like one
  *       on battery from firmware 3.6 on, and NOT_BATTERY then means neither
  *       of the two. No wire change.
@@ -73,7 +77,8 @@
  *       (opendisplay_structs.h 2.23) continues password.
  *     - BEHAVIOUR: a display of level 11 never returns a WiFi password or a
  *       FindMy key. CONFIG_READ shows which are stored, and a CONFIG_WRITE
- *       that carries an empty one keeps the stored one (SECTION 4j).
+ *       that carries an empty one keeps the stored one. (Withdrawn, see
+ *       above.)
  *     - Document the 0x0077 error bytes that displays already send.
  *     - Clarify SECTION 15: the display enforces the claim and SEC_AUTH link
  *       minimums. A host that cannot read its limits sends the request and
@@ -765,10 +770,11 @@
  *            2.x firmware answered an empty config with
  *            [0x00][0x40][0x00 0x00][0x00 0x00]; readers treat that, and any
  *            total_len 0, as "no config" too.
- *            WiFi passwords and FindMy keys read as 0 (SECTION 4j).
  * @errors:   [0xFF][0x40][0x00][0x00]: no stored config, or storage-init
  *            failure. Either way the host cannot upload.
- * @state:    session required when security enabled.
+ * @state:    session required when security enabled. The WiFi password (0x26)
+ *            and the FindMy keys (0x2D) are returned as stored, so a backup of
+ *            the config holds them.
  * @limits:   each frame's data <= MAX_RESPONSE_DATA_SIZE (100) minus its header.
  * @targets:  Firmware | NRF54 | Silabs | NRF52811
  * -------------------------------------------------------------------------- */
@@ -798,8 +804,10 @@
  * @state:    session required when security enabled. Device computes
  *            expectedChunks = ceil(total / 200).
  *            See SECTION 4g for commit and PRELOAD arm rules.
- *            See SECTION 4j for a config with an empty WiFi password or FindMy
- *            key.
+ *            An empty WiFi password or FindMy key deletes the stored one.
+ *            A WiFi password of more than 32 bytes (0x26 password_ext) needs
+ *            READ_IDENT level 11. A display below it reads only the first 32
+ *            bytes, so a host MUST NOT write a longer one there.
  * @limits:   CONFIG_CHUNK_SIZE 200; first chunk payload 202
  *            (CONFIG_CHUNK_SIZE_WITH_PREFIX).
  * @targets:  Firmware | NRF54 | Silabs | NRF52811
@@ -888,8 +896,7 @@
  *            storage, STORE, ordered sources, bindings and action effect 8.
  *            Level 10 alone grants no optional capability (SECTION 11.8).
  *            Level 11 requires the additions of 4.2 that apply to the display:
- *            OD_BUZZER_APPEND, WiFi passwords of up to 61 bytes and the rules
- *            for config secrets (SECTION 4j).
+ *            OD_BUZZER_APPEND and WiFi passwords of up to 61 bytes.
  *            fw_target   = OD_IDENT_TARGET_* (which firmware family answers);
  *                          0x80 THIRD_PARTY = not OpenDisplay firmware, which
  *                          sends board_len 0 (SECTION 11.7);
@@ -2675,49 +2682,6 @@
                                                 * device key (@since 2.8) */
 
 /* --------------------------------------------------------------------------
- * 4j. CONFIG SECRETS -- scope: CMD_CONFIG_READ (0x0040), CMD_CONFIG_WRITE
- *     (0x0041) and CMD_CONFIG_CHUNK (0x0042) of a display whose READ_IDENT
- *     proto_minor is at least OD_CONFIG_SECRETS_PROTO_MINOR. @since 4.2
- *     The secrets are password with password_ext (0x26), and eik,
- *     net_a_adv_key and advertisement_key (0x2D), in every instance. The key
- *     in 0x27 has rules of its own.
- *
- *     READING. The display never returns a secret: not to an owner, not on
- *     the LAN. Its bytes read as 0. What is stored stays visible:
- *       0x26 password_ext[0] = OD_WIFI_PASSWORD_SET
- *       0x2D keys_set        = OD_FINDMY_KEY_* bits
- *     The config CRC matches the bytes as they are returned. A backup made
- *     from a CONFIG_READ holds no secrets.
- *
- *     WRITING. A secret that is not empty replaces the stored one. An empty
- *     one (all 0) keeps it, so a host can write back what it read, or change
- *     one field of it:
- *       password        kept when ssid and encryption_type are those of the
- *                       stored network. For another network the empty password
- *                       counts: it belongs to an open network. A name of 32
- *                       bytes and the same name cut to 31 are one network,
- *                       because hosts have cut it.
- *       eik and advertisement_key
- *                       one pair. Kept when both are empty. If one of them is
- *                       set, both are replaced: an empty other one counts.
- *       net_a_adv_key   kept when empty.
- *     The enable flags of 0x2D do not matter: a tracker that is switched off
- *     keeps its keys. A kept secret is not a new one: it needs no claim.
- *     password_ext counts only behind a full password, whose last byte is not
- *     0, and not when it starts with OD_WIFI_PASSWORD_SET. A display stores it
- *     as 0 otherwise, and keys_set always.
- *
- *     DELETING. Leave the packet out, write another ssid or encryption_type
- *     with an empty password, clear the config, or unclaim the display. One
- *     FindMy key alone cannot be deleted; its enable flag switches it off.
- *
- *     Below this level a display returns the secrets, an empty one in a write
- *     deletes the stored one, and it reads only 32 bytes of a password. A host
- *     MUST NOT write a longer password there.
- * -------------------------------------------------------------------------- */
-#define OD_CONFIG_SECRETS_PROTO_MINOR  11u
-
-/* --------------------------------------------------------------------------
  * 4h. SEC2 errors -- scope: CMD_SEC_STATUS..CMD_SEC_KEY (0x0054-0x0057), one
  *     namespace for all four.  NACK frame: [0xFF][cmd_lo][sub][err], always
  *     plaintext for 0x0054-0x0056, sealed for 0x0057.  sub = the request's
@@ -3311,8 +3275,6 @@
  *                                                              append for a configured buzzer = absent.
  *                                                              IDENT >= 11 states it before a frame
  *   Long WiFi passwords  0x26 password_ext, 33-61 bytes        IDENT >= 11
- *   Config secrets       never returned, an empty one keeps    IDENT >= 11
- *                        the stored one (4j)
  *   Device extras        buttons, sensors, LEDs, buzzer, deep  their config packets /
  *                        sleep, image store, NFC               opcodes
  *   There is no common capability field: each extension is detected from its

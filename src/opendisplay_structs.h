@@ -69,6 +69,8 @@
  *   Unreleased (since 2.26)
  *     - Add each payload-layout change here as it lands. On the next
  *       version bump, move these under "MAJOR.MINOR (YYYY-MM-DD)".
+ *     - Doc: 0xB2 rule 11, a slideshow step started by a button or TIMER may
+ *       hand its open store to the draw it queued. No layout change.
  *
  *   2.26 (2026-12-29)  -- panel power settle time
  *     - MINOR, additive: SystemConfig.reserved[0] becomes pwr_settle_10ms
@@ -2241,7 +2243,10 @@ OD_STATIC_ASSERT(sizeof(struct StoreBindingsHead) == 2, "StoreBindingsHead wire 
  *     transition. Only accepted SHUFFLE commits its
  *     tentative round. Without acceptance preserve cursor, history and
  *     round. A later service failure leaves that transition committed.
- *     Release backend access on every exit. TIMER resumes once through its
+ *     Release backend access on every exit. Exception: a step started by a
+ *     button or TIMER may hand its open store to the draw it queued. That
+ *     draw then owns the access, revalidates identity and eligibility before
+ *     reading, and releases it on every exit. TIMER resumes once through its
  *     existing completion path for queued work (including dropped draws),
  *     or restarts its period once for an unqueued step. Preserve the step
  *     delay and TIMER period gates. No retry is scheduled by a failed

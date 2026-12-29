@@ -772,7 +772,9 @@
  *            total_len 0, as "no config" too.
  * @errors:   [0xFF][0x40][0x00][0x00]: no stored config, or storage-init
  *            failure. Either way the host cannot upload.
- * @state:    session required when security enabled.
+ * @state:    session required when security enabled. The WiFi password (0x26)
+ *            and the FindMy keys (0x2D) are returned as stored, so a backup of
+ *            the config holds them.
  * @limits:   each frame's data <= MAX_RESPONSE_DATA_SIZE (100) minus its header.
  * @targets:  Firmware | NRF54 | Silabs | NRF52811
  * -------------------------------------------------------------------------- */
@@ -802,6 +804,7 @@
  * @state:    session required when security enabled. Device computes
  *            expectedChunks = ceil(total / 200).
  *            See SECTION 4g for commit and PRELOAD arm rules.
+ *            An empty WiFi password or FindMy key deletes the stored one.
  *            A WiFi password of more than 32 bytes (0x26 password_ext) needs
  *            READ_IDENT level 11. A display below it reads only the first 32
  *            bytes, so a host MUST NOT write a longer one there.
